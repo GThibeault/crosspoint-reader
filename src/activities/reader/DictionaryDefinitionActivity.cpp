@@ -59,7 +59,7 @@ class DictionaryMatchesActivity final : public UiListActivity {
       rows[i].actionValue = static_cast<int16_t>(i);
     }
     auto& online = rows[matches.size()];
-    online.label = tr(STR_WIKI_ONLINE);
+    online.label = tr(STR_WIKI);
     online.subtitle = matches[currentMatch].headword.get();
     online.actionValue = static_cast<int16_t>(matches.size());
     UiListActivity::onEnter();
@@ -558,7 +558,7 @@ void DictionaryDefinitionActivity::renderBook() {
     const unsigned more = static_cast<unsigned>(matches.size() - 1);
     char label[96];
     if (!more) {
-      snprintf(label, sizeof(label), "%s", tr(STR_WIKI_ONLINE));
+      snprintf(label, sizeof(label), "%s", tr(STR_WIKI));
     } else if (more == 1) {
       snprintf(label, sizeof(label), "%s", tr(STR_DICT_ONE_MORE_RESULT));
     } else {

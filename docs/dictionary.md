@@ -64,8 +64,8 @@ HTML dictionaries that declare `sametypesequence=h` use the EPUB text-layout eng
 
 Offline lookups and cycling between matches stay entirely on the device. To read more, open the definition with the spelling and capitalization you want. The online action uses that headword as the English Wikipedia article title. It works with any dictionary, including the [Wikipedia summaries](../scripts/wikipedia_stardict/README.md).
 
-- **One match** — tap **Wikipedia (online)** or press **Confirm**.
-- **Several matches** — press **Confirm** or tap **more results**, then choose **Wikipedia (online)** at the end of the list. Its subtitle shows the title that will be sent.
+- **One match** — tap **Wikipedia** directly below the headword or press **Confirm**.
+- **Several matches** — tap **more results** below the headword or press **Confirm**, then choose **Wikipedia** at the end of the list. Its subtitle shows the title that will be sent.
 
 The reader connects to Wi-Fi and requests the article from English Wikipedia over HTTPS. **Back** cancels during the transfer. When the download finishes, the reader turns Wi-Fi off and lays out pages as you read. Use the usual page buttons or touch controls. With long-press chapter skipping enabled, hold a page button to jump ten pages. The counter shows the total once the last page has been laid out.
 

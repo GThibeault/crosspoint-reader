@@ -159,6 +159,7 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
   // only because Arduino's ssl_client drives mbedtls directly.
   config.crt_bundle_attach = esp_crt_bundle_attach;
   config.keep_alive_enable = true;
+#ifndef SIMULATOR
   // MediaWiki normalizes titles via root-relative Location headers.
   // IDF's HTTPS redirect helper accepts only absolute HTTPS URLs. Save
   // same-origin paths in the unused body buffer until headers are done.
@@ -174,6 +175,7 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
     }
     return ESP_OK;
   };
+#endif
 
   esp_http_client_handle_t client = esp_http_client_init(&config);
   if (!client) {
@@ -200,6 +202,8 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
   }
   int64_t contentLength = esp_http_client_fetch_headers(client);
   int status = esp_http_client_get_status_code(client);
+#ifndef SIMULATOR
+  // The simulator follows redirects inside curl before returning headers.
   for (int hop = 0; isRedirect(status) && hop < MAX_REDIRECTS; ++hop) {
     const auto redirectResult =
         *redirect ? esp_http_client_set_url(client, redirect) : esp_http_client_set_redirection(client);
@@ -216,6 +220,8 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
     contentLength = esp_http_client_fetch_headers(client);
     status = esp_http_client_get_status_code(client);
   }
+  redirect = nullptr;
+#endif
 
   if (status != 200) {
     LOG_ERR("HTTP", "unexpected status: %d", status);
@@ -227,7 +233,6 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
   // total at 0 so progress stays silent and the size check is skipped.
   sink.total = contentLength > 0 ? static_cast<size_t>(contentLength) : 0;
 
-  redirect = nullptr;
   while (true) {
     if (sink.cancelFlag && *sink.cancelFlag) {
       esp_http_client_cleanup(client);
