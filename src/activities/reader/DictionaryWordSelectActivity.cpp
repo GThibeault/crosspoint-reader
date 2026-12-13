@@ -14,142 +14,14 @@
 
 #include "CrossPointSettings.h"
 #include "DictionaryDefinitionActivity.h"
-#include "activities/UiListActivity.h"
 #include "components/UITheme.h"
 
 namespace {
-
-namespace fui = freeink::ui;
 
 constexpr unsigned long POPUP_DURATION_MS = 1500;
 constexpr unsigned long WORD_REPEAT_START_MS = 500;
 constexpr unsigned long WORD_REPEAT_INTERVAL_MS = 500;
 constexpr size_t MAX_PHRASE_BYTES = 224;
-
-StrId lookupMessage(const Dictionary::LookupResult result) {
-  switch (result) {
-    case Dictionary::LookupResult::LowMemory:
-      return StrId::STR_DICT_LOW_MEMORY;
-    case Dictionary::LookupResult::Decompress:
-      return StrId::STR_DICT_DECOMPRESS_ERROR;
-    case Dictionary::LookupResult::ReadError:
-      return StrId::STR_DICT_READ_FAILED;
-    default:
-      return StrId::STR_DICT_NOT_FOUND;
-  }
-}
-
-std::unique_ptr<DictionaryDefinitionActivity> loadDefinition(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                                             Dictionary& dict, const Dictionary::Match& match,
-                                                             StrId& message) {
-  std::string definition;
-  bool isHtml = false;
-  const auto result = dict.readMatch(match, definition, isHtml);
-  if (result != Dictionary::LookupResult::Found) {
-    message = lookupMessage(result);
-    return nullptr;
-  }
-  auto activity = makeUniqueNoThrow<DictionaryDefinitionActivity>(renderer, mappedInput, match.headword.get(),
-                                                                  std::move(definition), isHtml);
-  if (!activity) {
-    LOG_ERR("DICT", "OOM: dictionary definition activity");
-    message = StrId::STR_DICT_LOW_MEMORY;
-  }
-  return activity;
-}
-
-class DictionaryMatchesActivity final : public UiListActivity {
- public:
-  DictionaryMatchesActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, Dictionary& dict,
-                            Dictionary::Matches&& matches, std::unique_ptr<fui::ListItem[]>&& rows)
-      : UiListActivity("DictionaryMatches", renderer, mappedInput),
-        dict(dict),
-        matches(std::move(matches)),
-        rows(std::move(rows)) {}
-
-  void onEnter() override {
-    RenderLock lock(*this);
-    for (size_t i = 0; i < matches.size(); ++i) {
-      rows[i].label = matches[i].headword.get();
-      rows[i].subtitle = dict.sourceName(matches[i]);
-      rows[i].actionValue = static_cast<int16_t>(i);
-    }
-    UiListActivity::onEnter();
-  }
-
-  void render(RenderLock&& lock) override {
-    if (showPopup) {
-      GUI.drawPopup(renderer, I18N.get(popupMessage));
-      return;
-    }
-    UiListActivity::render(std::move(lock));
-  }
-
- private:
-  int listCount() const override { return static_cast<int>(matches.size()); }
-  const char* headerTitle() const override { return tr(STR_DICT_MATCHES); }
-
-  void buildScreen(UiScreen& screen) override {
-    auto& theme = UITheme::getInstance();
-    const auto& metrics = theme.getMetrics();
-    const Rect safe = theme.getScreenSafeArea(renderer, true, false);
-    screen.setContentMarginFromScreen(fui::Insets{
-        static_cast<int16_t>(safe.y + metrics.topPadding + metrics.headerHeight),
-        static_cast<int16_t>(renderer.getScreenWidth() - (safe.x + safe.width)),
-        static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height)), static_cast<int16_t>(safe.x)});
-    screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
-    fui::ListProps props;
-    props.items = rows.get();
-    props.count = static_cast<uint16_t>(matches.size());
-    props.action = ACTION_ROW;
-    props.inputMask = fui::InputTouch;
-    syncListViewport(screen, props, true);
-    screen.list(props);
-  }
-
-  void activateIndex(const int index) override {
-    app.clearTapFlash();
-    {
-      RenderLock lock(*this);
-      popupMessage = StrId::STR_DICT_LOOKING_UP;
-      showPopup = true;
-    }
-    requestUpdateAndWait();
-    StrId error = StrId::STR_DICT_ERROR;
-    auto activity = loadDefinition(renderer, mappedInput, dict, matches[index], error);
-    {
-      RenderLock lock(*this);
-      if (activity) {
-        showPopup = false;
-      } else {
-        popupMessage = error;
-        popupTime = millis();
-      }
-    }
-    if (activity) {
-      startActivityForResult(std::move(activity), {});
-    } else {
-      requestUpdate();
-    }
-  }
-
-  bool handleCustomInput() override {
-    if (!showPopup) return false;
-    if (millis() - popupTime >= POPUP_DURATION_MS) {
-      RenderLock lock(*this);
-      showPopup = false;
-      requestUpdate();
-    }
-    return true;
-  }
-
-  Dictionary& dict;
-  const Dictionary::Matches matches;
-  const std::unique_ptr<fui::ListItem[]> rows;
-  StrId popupMessage = StrId::STR_DICT_LOOKING_UP;
-  unsigned long popupTime = 0;
-  bool showPopup = false;
-};
 
 // A token is selectable when it has an ASCII alphanumeric or a non-ASCII
 // codepoint outside U+2000-U+206F (dashes, bullets and other General
@@ -410,26 +282,25 @@ void DictionaryWordSelectActivity::performLookup() {
       page.reset();
       std::vector<WordBox>().swap(words);
     }
-    std::unique_ptr<Activity> destination;
-    if (matches.size() == 1) {
-      destination = loadDefinition(renderer, mappedInput, dict, matches[0], error);
+    std::string definition;
+    bool html = false;
+    const auto readResult = dict.readMatch(matches[0], definition, html);
+    if (readResult == Dictionary::LookupResult::Found) {
+      auto destination = makeUniqueNoThrow<DictionaryDefinitionActivity>(
+          renderer, mappedInput, dict, std::move(matches), std::move(definition), html);
+      if (destination) {
+        {
+          RenderLock lock(*this);
+          popup = Popup::None;
+        }
+        startActivityForResult(std::move(destination), [this](const ActivityResult&) {
+          if (isDirectLookup()) finish();
+        });
+        return;
+      }
+      LOG_ERR("DICT", "OOM: dictionary definition activity");
     } else {
-      auto rows = makeUniqueNoThrow<fui::ListItem[]>(matches.size());
-      if (rows) {
-        destination = makeUniqueNoThrow<DictionaryMatchesActivity>(renderer, mappedInput, dict, std::move(matches),
-                                                                   std::move(rows));
-      }
-      if (!destination) LOG_ERR("DICT", "OOM: dictionary matches activity");
-    }
-    if (destination) {
-      {
-        RenderLock lock(*this);
-        popup = Popup::None;
-      }
-      startActivityForResult(std::move(destination), [this](const ActivityResult&) {
-        if (isDirectLookup()) finish();
-      });
-      return;
+      error = DictionaryDefinitionActivity::lookupMessage(readResult);
     }
   } else if (!ok) {
     // An index build allocates a scan buffer, so it fails the same way lookups
@@ -448,7 +319,7 @@ void DictionaryWordSelectActivity::performLookup() {
     }
   } else {
     if (result == Dictionary::LookupResult::NotFound) failure = Popup::NotFound;
-    error = lookupMessage(result);
+    error = DictionaryDefinitionActivity::lookupMessage(result);
   }
   RenderLock lock(*this);
   popup = failure;

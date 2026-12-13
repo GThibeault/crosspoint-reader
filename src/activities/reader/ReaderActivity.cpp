@@ -282,11 +282,12 @@ void ReaderActivity::loop() {
     if (usePress) return mappedInput.wasPressed(button);
     return mappedInput.wasLongPressed(button, ReaderUtils::SKIP_HOLD_MS) || mappedInput.wasReleased(button);
   };
-  bool prevTriggered =
-      tiltPrev || pageButtonTriggered(MappedInputManager::Button::PageBack) || pageButtonTriggered(prevButton);
+  const bool useFrontButtons = frontButtonsTurnPages();
+  bool prevTriggered = tiltPrev || pageButtonTriggered(MappedInputManager::Button::PageBack) ||
+                       (useFrontButtons && pageButtonTriggered(prevButton));
   const bool powerTurn = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN && powerReleased;
   bool nextTriggered = tiltNext || pageButtonTriggered(MappedInputManager::Button::PageForward) || powerTurn ||
-                       pageButtonTriggered(nextButton);
+                       (useFrontButtons && pageButtonTriggered(nextButton));
   const bool fromTilt = tiltPrev || tiltNext;
   unsigned long pageHeldMs = heldMs;
 

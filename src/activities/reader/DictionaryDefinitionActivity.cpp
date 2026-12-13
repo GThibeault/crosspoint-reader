@@ -13,12 +13,17 @@
 #include "CrossPointSettings.h"
 #include "DictionaryWordSelectActivity.h"
 #include "ReaderUtils.h"
+#include "activities/UiListActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/DictHtmlPages.h"
 #include "util/HtmlToPlainText.h"
 
 namespace {
+
+namespace fui = freeink::ui;
+
+constexpr unsigned long ERROR_DURATION_MS = 1500;
 
 // Longest measurable/drawable span. Wrapped lines stay under the screen width
 // (far below this); only pathological unbreakable tokens are split at this cap.
@@ -34,12 +39,87 @@ constexpr int SIDE_PADDING = 20;
 // path, which holds no per-page copies.
 constexpr size_t MAX_STYLED_HTML_BYTES = 16 * 1024;
 
+class DictionaryMatchesActivity final : public UiListActivity {
+ public:
+  DictionaryMatchesActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const Dictionary& dict,
+                            const Dictionary::Matches& matches, std::unique_ptr<fui::ListItem[]>&& rows,
+                            const int currentMatch)
+      : UiListActivity("DictionaryMatches", renderer, mappedInput),
+        dict(dict),
+        matches(matches),
+        rows(std::move(rows)),
+        currentMatch(currentMatch) {}
+
+  void onEnter() override {
+    RenderLock lock(*this);
+    for (size_t i = 0; i < matches.size(); ++i) {
+      rows[i].label = matches[i].headword.get();
+      rows[i].subtitle = dict.sourceName(matches[i]);
+      rows[i].actionValue = static_cast<int16_t>(i);
+    }
+    UiListActivity::onEnter();
+    nav.selected = currentMatch;
+  }
+
+ private:
+  int listCount() const override { return static_cast<int>(matches.size()); }
+  const char* headerTitle() const override { return tr(STR_DICT_MATCHES); }
+
+  void buildScreen(UiScreen& screen) override {
+    auto& theme = UITheme::getInstance();
+    const auto& metrics = theme.getMetrics();
+    const Rect safe = theme.getScreenSafeArea(renderer, true, false);
+    screen.setContentMarginFromScreen(fui::Insets{
+        static_cast<int16_t>(safe.y + metrics.topPadding + metrics.headerHeight),
+        static_cast<int16_t>(renderer.getScreenWidth() - (safe.x + safe.width)),
+        static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height)), static_cast<int16_t>(safe.x)});
+    screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
+    fui::ListProps props;
+    props.items = rows.get();
+    props.count = static_cast<uint16_t>(matches.size());
+    props.action = ACTION_ROW;
+    props.inputMask = fui::InputTouch;
+    syncListViewport(screen, props, true);
+    screen.list(props);
+  }
+
+  void activateIndex(const int index) override {
+    app.clearTapFlash();
+    setResult(ActivityResult(MenuResult{index}));
+    finish();
+  }
+
+  const Dictionary& dict;
+  const Dictionary::Matches& matches;
+  const std::unique_ptr<fui::ListItem[]> rows;
+  const int currentMatch;
+};
+
 }  // namespace
+
+StrId DictionaryDefinitionActivity::lookupMessage(const Dictionary::LookupResult result) {
+  switch (result) {
+    case Dictionary::LookupResult::LowMemory:
+      return StrId::STR_DICT_LOW_MEMORY;
+    case Dictionary::LookupResult::Decompress:
+      return StrId::STR_DICT_DECOMPRESS_ERROR;
+    case Dictionary::LookupResult::ReadError:
+      return StrId::STR_DICT_READ_FAILED;
+    default:
+      return StrId::STR_DICT_NOT_FOUND;
+  }
+}
 
 void DictionaryDefinitionActivity::onEnter() {
   // This stacked reader surface must not run the underlying book's
   // load/persistence path.
   Activity::onEnter();
+  RenderLock lock(*this);
+  prepareDefinition();
+  requestUpdate();
+}
+
+void DictionaryDefinitionActivity::prepareDefinition() {
   // Normalize StarDict multi-type separators so the wrap loop and the
   // C-string font APIs below both see the whole definition.
   std::replace(definition.begin(), definition.end(), '\0', '\n');
@@ -47,7 +127,6 @@ void DictionaryDefinitionActivity::onEnter() {
     definition = htmlToPlainText(definition);
     wrapText();
   }
-  requestUpdate();
 }
 
 void DictionaryDefinitionActivity::onExit() {
@@ -55,6 +134,11 @@ void DictionaryDefinitionActivity::onExit() {
   if (auto* fcm = renderer.getFontCacheManager()) {
     fcm->releaseSdFontCaches();
   }
+}
+
+int DictionaryDefinitionActivity::subtitleHeight() const {
+  if (matches.size() <= 1) return 0;
+  return renderer.getLineHeight(UI_10_FONT_ID) + UITheme::getInstance().getMetrics().verticalSpacing;
 }
 
 DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() const {
@@ -66,11 +150,99 @@ DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() 
   const int hintGutterWidth = isLandscape ? metrics.sideButtonHintsWidth : 0;
   const int contentX = isLandscapeCw ? hintGutterWidth : 0;
   const int contentY = isInverted ? metrics.buttonHintsHeight : 0;
-  const int bodyY = contentY + metrics.topPadding + metrics.headerHeight;
+  const int bodyY = contentY + metrics.topPadding + metrics.headerHeight + subtitleHeight();
   const int topArea = bodyY;
   const int bottomArea = metrics.buttonHintsHeight + metrics.verticalSpacing;
   return {contentX + SIDE_PADDING, bodyY, renderer.getScreenWidth() - hintGutterWidth - 2 * SIDE_PADDING,
           renderer.getScreenHeight() - topArea - bottomArea};
+}
+
+bool DictionaryDefinitionActivity::frontButtonsTurnPages() const {
+  return matches.size() <= 1 || !mappedInput.hasTouch() ||
+         SETTINGS.touchReaderControls != CrossPointSettings::TOUCH_READER_SWIPE;
+}
+
+bool DictionaryDefinitionActivity::updateReaderState() {
+  if (errorMessage && millis() - errorTime >= ERROR_DURATION_MS) {
+    RenderLock lock(*this);
+    errorMessage = nullptr;
+    requestUpdate();
+  }
+  if (matches.size() <= 1) return false;
+
+  const BodyArea body = bodyArea();
+  const int height = subtitleHeight();
+  int x, y;
+  const bool tappedSubtitle =
+      mappedInput.wasScreenTapped(x, y) && x >= body.x && x < body.x + body.width && y >= body.y - height && y < body.y;
+  if (tappedSubtitle || mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    openMatchPicker();
+    return true;
+  }
+
+  int direction = 0;
+  if (!frontButtonsTurnPages()) {
+    const bool swapped = mappedInput.isNavDirectionSwapped();
+    const auto previous = swapped ? MappedInputManager::Button::Right : MappedInputManager::Button::Left;
+    const auto next = swapped ? MappedInputManager::Button::Left : MappedInputManager::Button::Right;
+    if (mappedInput.wasPressed(previous)) direction = -1;
+    if (mappedInput.wasPressed(next)) direction = 1;
+  } else if (mappedInput.hasTouch() && !mappedInput.wasBackGesture()) {
+    const auto swipe = mappedInput.wasSwipe();
+    if (swipe == MappedInputManager::SwipeDir::Right) direction = -1;
+    if (swipe == MappedInputManager::SwipeDir::Left) direction = 1;
+  }
+  if (direction == 0) return false;
+
+  const int count = static_cast<int>(matches.size());
+  openMatch((currentMatch + direction + count) % count);
+  return true;
+}
+
+void DictionaryDefinitionActivity::openMatchPicker() {
+  auto rows = makeUniqueNoThrow<fui::ListItem[]>(matches.size());
+  auto activity = rows ? makeUniqueNoThrow<DictionaryMatchesActivity>(renderer, mappedInput, dict, matches,
+                                                                      std::move(rows), currentMatch)
+                       : nullptr;
+  if (!activity) {
+    LOG_ERR("DICT", "OOM: dictionary matches activity");
+    showError(StrId::STR_DICT_LOW_MEMORY);
+    return;
+  }
+  startActivityForResult(std::move(activity), [this](const ActivityResult& result) {
+    if (const auto* selection = std::get_if<MenuResult>(&result.data)) openMatch(selection->action);
+  });
+}
+
+void DictionaryDefinitionActivity::openMatch(const int index) {
+  if (index == currentMatch) return;
+
+  // Keep the displayed entry usable if the selected result cannot be read.
+  std::string nextDefinition;
+  bool nextHtml = false;
+  const auto result = dict.readMatch(matches[index], nextDefinition, nextHtml);
+  if (result != Dictionary::LookupResult::Found) {
+    showError(lookupMessage(result));
+    return;
+  }
+
+  RenderLock lock(*this);
+  currentMatch = index;
+  pendingManualTurn = 0;
+  errorMessage = nullptr;
+  std::vector<std::unique_ptr<Page>>().swap(pages);
+  std::vector<Line>().swap(lines);
+  definition = std::move(nextDefinition);
+  htmlDefinition = nextHtml;
+  prepareDefinition();
+  requestUpdate();
+}
+
+void DictionaryDefinitionActivity::showError(const StrId message) {
+  RenderLock lock(*this);
+  errorMessage = I18N.get(message);
+  errorTime = millis();
+  requestUpdate();
 }
 
 bool DictionaryDefinitionActivity::performReaderAction(const ReaderAction action, const int x, const int y) {
@@ -301,9 +473,7 @@ void DictionaryDefinitionActivity::wrapText() {
   currentPage = 0;
 }
 
-bool DictionaryDefinitionActivity::pageTurn(const bool isForward) {
-  return skipPages(isForward ? 1 : -1);
-}
+bool DictionaryDefinitionActivity::pageTurn(const bool isForward) { return skipPages(isForward ? 1 : -1); }
 
 bool DictionaryDefinitionActivity::skipPages(const int amount) {
   const int target = std::clamp(currentPage + amount, 0, totalPages - 1);
@@ -349,7 +519,8 @@ void DictionaryDefinitionActivity::renderBook() {
 
   // Header: matched headword left, page counter right.
   const int headerY = contentY + metrics.topPadding + 10;
-  renderer.drawText(UI_12_FONT_ID, contentX + SIDE_PADDING, headerY, headword.c_str(), true, EpdFontFamily::BOLD);
+  renderer.drawText(UI_12_FONT_ID, contentX + SIDE_PADDING, headerY, matches[currentMatch].headword.get(), true,
+                    EpdFontFamily::BOLD);
   if (totalPages > 1) {
     char counter[16];
     snprintf(counter, sizeof(counter), "%d/%d", currentPage + 1, totalPages);
@@ -357,19 +528,41 @@ void DictionaryDefinitionActivity::renderBook() {
     renderer.drawText(UI_10_FONT_ID, contentX + contentWidth - SIDE_PADDING - counterWidth, headerY, counter);
   }
 
+  const BodyArea body = bodyArea();
+  if (matches.size() > 1) {
+    const unsigned more = static_cast<unsigned>(matches.size() - 1);
+    char label[96];
+    if (more == 1) {
+      snprintf(label, sizeof(label), "%s", tr(STR_DICT_ONE_MORE_RESULT));
+    } else {
+      snprintf(label, sizeof(label), tr(STR_DICT_MORE_RESULTS), more);
+    }
+    const int subtitleY = body.y - subtitleHeight();
+    renderer.drawText(UI_10_FONT_ID, body.x, subtitleY, label);
+    const int width = renderer.getTextWidth(UI_10_FONT_ID, label);
+    const int underlineY = subtitleY + renderer.getFontAscenderSize(UI_10_FONT_ID) + 2;
+    if (width > 0) renderer.drawLine(body.x, underlineY, body.x + width - 1, underlineY);
+  }
+
   // Body: two-pass draw inside a prewarm scope (same pattern as the reader's
   // renderContents) so SD-card font glyphs load from SD in one batch instead
   // of one on-demand overflow read per character on every page turn.
   const int fontId = SETTINGS.getReaderFontId();
-  const BodyArea body = bodyArea();
   auto* fcm = renderer.getFontCacheManager();
   auto scope = fcm->createPrewarmScope();
   drawBody(fontId, body.x, body.y);  // scan pass: records codepoints only
   scope.endScanAndPrewarm();
   drawBody(fontId, body.x, body.y);
 
+  const bool cycleWithButtons = !frontButtonsTurnPages();
+  const char* previousHint = cycleWithButtons ? tr(STR_DICT_PREVIOUS_RESULT) : (currentPage > 0 ? "<" : "");
+  const char* nextHint = cycleWithButtons ? tr(STR_DICT_NEXT_RESULT) : (currentPage + 1 < totalPages ? ">" : "");
   const auto labels =
-      mappedInput.mapLabels(tr(STR_BACK), "", (currentPage > 0 ? "<" : ""), (currentPage + 1 < totalPages ? ">" : ""));
+      mappedInput.mapLabels(tr(STR_BACK), matches.size() > 1 ? tr(STR_TOOL_MORE) : "", previousHint, nextHint);
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  if (errorMessage) {
+    GUI.drawPopup(renderer, errorMessage);
+  } else {
+    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  }
 }

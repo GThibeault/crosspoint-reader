@@ -45,6 +45,7 @@ class ReaderActivity : public Activity {
   virtual bool performReaderAction(ReaderAction action, int x = -1, int y = -1) { return false; }
   virtual bool navigateBackWithinContent() { return false; }
   virtual bool tracksLookupDrag() const { return false; }
+  virtual bool frontButtonsTurnPages() const { return true; }
   virtual bool canTurnReaderPage() const { return true; }
   virtual int longPressSkipAmount() const { return 10; }
   virtual bool applyReaderOrientation(uint8_t orientation) { return false; }

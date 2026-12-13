@@ -50,14 +50,15 @@ On the very first lookup with a dictionary (and again whenever the `.idx` or `.s
 
 ## The Definition Screen
 
-A single match opens immediately. When several entries match, **Dictionary matches** shows each headword and its source filename stem. Select an entry to read it. Press **Back** or swipe right from the left edge to pick another result.
+The first match opens immediately. When there are other hits, tap **more results** under the headword or press **Confirm** to open the list. The list shows each headword and the filename stem of its dictionary. Choosing another result opens it on its first page.
 
 The definition screen shows the matched headword at the top and the definition text below, with a page counter for long definitions.
 
 HTML dictionaries that declare `sametypesequence=h` use the EPUB text-layout engine for semantic formatting such as headings, bold, italics, lists, and line breaks. Images and CSS styling are ignored. Definitions that are too large or cannot be laid out within the available memory fall back to plain text.
 
-- **Left/Right** or side **Up/Down** — previous / next page
-- **Back** — return to word selection
+- With swipe page turns enabled, swipe to turn definition pages. Use the front **Left/Right** buttons to cycle results when there are several matches.
+- With button page turns, use the page buttons to read the definition. On a touch device, swipe horizontally to cycle results.
+- Press **Back** or swipe right from the left edge to close the definition.
 
 
 
