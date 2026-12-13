@@ -40,6 +40,7 @@
 #include "images/LoadingIcon.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "util/ButtonNavigator.h"
+#include "util/HtmlArticlePages.h"
 #include "util/ScreenshotUtil.h"
 
 GfxRenderer renderer(display);
@@ -406,6 +407,8 @@ void setup() {
     return;
   }
 
+  // Recover an interrupted article session after a reset or power loss.
+  HtmlArticlePages::removeFiles();
   HalSystem::checkPanic();
 
   APP_STATE.loadFromFile();

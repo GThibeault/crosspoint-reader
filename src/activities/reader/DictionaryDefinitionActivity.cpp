@@ -13,6 +13,7 @@
 #include "CrossPointSettings.h"
 #include "DictionaryWordSelectActivity.h"
 #include "ReaderUtils.h"
+#include "WikipediaActivity.h"
 #include "activities/UiListActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -57,12 +58,16 @@ class DictionaryMatchesActivity final : public UiListActivity {
       rows[i].subtitle = dict.sourceName(matches[i]);
       rows[i].actionValue = static_cast<int16_t>(i);
     }
+    auto& online = rows[matches.size()];
+    online.label = tr(STR_WIKI_ONLINE);
+    online.subtitle = matches[currentMatch].headword.get();
+    online.actionValue = static_cast<int16_t>(matches.size());
     UiListActivity::onEnter();
     nav.selected = currentMatch;
   }
 
  private:
-  int listCount() const override { return static_cast<int>(matches.size()); }
+  int listCount() const override { return static_cast<int>(matches.size()) + 1; }
   const char* headerTitle() const override { return tr(STR_DICT_MATCHES); }
 
   void buildScreen(UiScreen& screen) override {
@@ -76,7 +81,7 @@ class DictionaryMatchesActivity final : public UiListActivity {
     screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
     fui::ListProps props;
     props.items = rows.get();
-    props.count = static_cast<uint16_t>(matches.size());
+    props.count = static_cast<uint16_t>(listCount());
     props.action = ACTION_ROW;
     props.inputMask = fui::InputTouch;
     syncListViewport(screen, props, true);
@@ -137,7 +142,6 @@ void DictionaryDefinitionActivity::onExit() {
 }
 
 int DictionaryDefinitionActivity::subtitleHeight() const {
-  if (matches.size() <= 1) return 0;
   return renderer.getLineHeight(UI_10_FONT_ID) + UITheme::getInstance().getMetrics().verticalSpacing;
 }
 
@@ -168,17 +172,20 @@ bool DictionaryDefinitionActivity::updateReaderState() {
     errorMessage = nullptr;
     requestUpdate();
   }
-  if (matches.size() <= 1) return false;
-
   const BodyArea body = bodyArea();
   const int height = subtitleHeight();
   int x, y;
   const bool tappedSubtitle =
       mappedInput.wasScreenTapped(x, y) && x >= body.x && x < body.x + body.width && y >= body.y - height && y < body.y;
   if (tappedSubtitle || mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    openMatchPicker();
+    if (matches.size() == 1) {
+      openWikipedia();
+    } else {
+      openMatchPicker();
+    }
     return true;
   }
+  if (matches.size() <= 1) return false;
 
   int direction = 0;
   if (!frontButtonsTurnPages()) {
@@ -200,7 +207,7 @@ bool DictionaryDefinitionActivity::updateReaderState() {
 }
 
 void DictionaryDefinitionActivity::openMatchPicker() {
-  auto rows = makeUniqueNoThrow<fui::ListItem[]>(matches.size());
+  auto rows = makeUniqueNoThrow<fui::ListItem[]>(matches.size() + 1);
   auto activity = rows ? makeUniqueNoThrow<DictionaryMatchesActivity>(renderer, mappedInput, dict, matches,
                                                                       std::move(rows), currentMatch)
                        : nullptr;
@@ -210,8 +217,26 @@ void DictionaryDefinitionActivity::openMatchPicker() {
     return;
   }
   startActivityForResult(std::move(activity), [this](const ActivityResult& result) {
-    if (const auto* selection = std::get_if<MenuResult>(&result.data)) openMatch(selection->action);
+    if (const auto* selection = std::get_if<MenuResult>(&result.data)) {
+      if (selection->action == static_cast<int>(matches.size())) {
+        openWikipedia();
+      } else {
+        openMatch(selection->action);
+      }
+    }
   });
+}
+
+void DictionaryDefinitionActivity::openWikipedia() {
+  // The reader, selection page and definitions must be released before
+  // Wi-Fi starts. Copy the resolved headword while this match still owns it.
+  auto article = makeUniqueNoThrow<WikipediaActivity>(renderer, mappedInput, matches[currentMatch].headword.get());
+  if (!article) {
+    LOG_ERR("DICT", "OOM: Wikipedia activity");
+    showError(StrId::STR_DICT_LOW_MEMORY);
+    return;
+  }
+  activityManager.replaceActivity(std::move(article));
 }
 
 void DictionaryDefinitionActivity::openMatch(const int index) {
@@ -529,10 +554,12 @@ void DictionaryDefinitionActivity::renderBook() {
   }
 
   const BodyArea body = bodyArea();
-  if (matches.size() > 1) {
+  {
     const unsigned more = static_cast<unsigned>(matches.size() - 1);
     char label[96];
-    if (more == 1) {
+    if (!more) {
+      snprintf(label, sizeof(label), "%s", tr(STR_WIKI_ONLINE));
+    } else if (more == 1) {
       snprintf(label, sizeof(label), "%s", tr(STR_DICT_ONE_MORE_RESULT));
     } else {
       snprintf(label, sizeof(label), tr(STR_DICT_MORE_RESULTS), more);
@@ -557,8 +584,8 @@ void DictionaryDefinitionActivity::renderBook() {
   const bool cycleWithButtons = !frontButtonsTurnPages();
   const char* previousHint = cycleWithButtons ? tr(STR_DICT_PREVIOUS_RESULT) : (currentPage > 0 ? "<" : "");
   const char* nextHint = cycleWithButtons ? tr(STR_DICT_NEXT_RESULT) : (currentPage + 1 < totalPages ? ">" : "");
-  const auto labels =
-      mappedInput.mapLabels(tr(STR_BACK), matches.size() > 1 ? tr(STR_TOOL_MORE) : "", previousHint, nextHint);
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), matches.size() > 1 ? tr(STR_TOOL_MORE) : tr(STR_WIKI),
+                                            previousHint, nextHint);
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   if (errorMessage) {
     GUI.drawPopup(renderer, errorMessage);

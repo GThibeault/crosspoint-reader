@@ -4,8 +4,11 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <base64.h>
+#include <esp_crt_bundle.h>
+#include <esp_http_client.h>
 #include <esp_wifi.h>
 
+#include <cstring>
 #include <functional>
 #include <string>
 
@@ -13,19 +16,14 @@
 #include <SecureHttpClient.h>
 
 extern "C" void wolfSSL_Arduino_Serial_Print(const char* const msg) { LOG_DBG("WOLFSSL", "%s", msg); }
-#else
-#include <esp_crt_bundle.h>
-#include <esp_http_client.h>
 #endif
 
 namespace {
-#if !defined(FREEINK_NET_WOLFSSL)
 // RX holds the response headers. Smaller buffers leave enough contiguous heap
 // for mbedTLS on redirect-heavy OPDS feeds while still preserving the headers
 // we read directly (Location, Content-Length).
 constexpr int HTTP_RX_BUF = 2048;
-constexpr int HTTP_TX_BUF = 512;
-#endif
+constexpr int HTTP_TX_BUF = 1024;  // Includes the complete percent-encoded request line.
 // Per-socket-op timeout. Some OPDS download endpoints are slow to send headers
 // (>15s) and chunked catalogs stall mid-body, so 15s killed them. 60s gives
 // slow servers room. esp_http_client's timeout_ms is uint32, so unlike Arduino
@@ -135,15 +133,19 @@ HttpDownloader::DownloadError runGetWolf(const std::string& startUrl, const std:
 }
 #endif
 
-#if !defined(FREEINK_NET_WOLFSSL)
 // Streams a GET body through sink.write in READ_CHUNK pieces. Uses the manual
 // open/fetch_headers/read path rather than esp_http_client_perform(): perform()
 // pushes the whole body through an event callback and reports a chunked body
 // that ends early as ESP_ERR_HTTP_INCOMPLETE_DATA, whereas the read loop streams
 // large/slow files and surfaces a short read directly.
 HttpDownloader::DownloadError runGet(const std::string& url, const std::string& username, const std::string& password,
-                                     Sink& sink) {
+                                     Sink& sink, const char* userAgent = "CrossPoint-ESP32-" CROSSPOINT_VERSION) {
   WifiPowerSaveGuard psGuard;
+  auto buf = makeUniqueNoThrow<char[]>(READ_CHUNK);
+  if (!buf) {
+    LOG_ERR("HTTP", "OOM: %u byte read buffer", (unsigned)READ_CHUNK);
+    return HttpDownloader::HTTP_ERROR;
+  }
   esp_http_client_config_t config = {};
   config.url = url.c_str();
   config.buffer_size = HTTP_RX_BUF;
@@ -157,6 +159,21 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
   // only because Arduino's ssl_client drives mbedtls directly.
   config.crt_bundle_attach = esp_crt_bundle_attach;
   config.keep_alive_enable = true;
+  // MediaWiki normalizes titles via root-relative Location headers.
+  // IDF's HTTPS redirect helper accepts only absolute HTTPS URLs. Save
+  // same-origin paths in the unused body buffer until headers are done.
+  char* redirect = buf.get();
+  config.user_data = &redirect;
+  config.event_handler = [](esp_http_client_event_t* event) -> esp_err_t {
+    auto* path = *static_cast<char**>(event->user_data);
+    if (path && event->event_id == HTTP_EVENT_ON_HEADER && strcasecmp(event->header_key, "Location") == 0) {
+      const char* value = event->header_value;
+      if (value[0] == '/' && value[1] != '/' && value[1] != '\\' && strlen(value) < READ_CHUNK) {
+        strcpy(path, value);
+      }
+    }
+    return ESP_OK;
+  };
 
   esp_http_client_handle_t client = esp_http_client_init(&config);
   if (!client) {
@@ -164,7 +181,7 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
     return HttpDownloader::HTTP_ERROR;
   }
 
-  esp_http_client_set_header(client, "User-Agent", "CrossPoint-ESP32-" CROSSPOINT_VERSION);
+  esp_http_client_set_header(client, "User-Agent", userAgent);
   if (!username.empty() && !password.empty()) {
     // Preemptive Basic auth, like the prior addHeader; don't wait for a 401.
     const std::string credentials = username + ":" + password;
@@ -184,7 +201,11 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
   int64_t contentLength = esp_http_client_fetch_headers(client);
   int status = esp_http_client_get_status_code(client);
   for (int hop = 0; isRedirect(status) && hop < MAX_REDIRECTS; ++hop) {
-    if (esp_http_client_set_redirection(client) != ESP_OK) break;
+    const auto redirectResult =
+        *redirect ? esp_http_client_set_url(client, redirect) : esp_http_client_set_redirection(client);
+    if (redirectResult != ESP_OK) break;
+    *redirect = '\0';
+    esp_http_client_clear_response_buffer(client);
     esp_http_client_close(client);
     err = esp_http_client_open(client, 0);
     if (err != ESP_OK) {
@@ -206,13 +227,7 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
   // total at 0 so progress stays silent and the size check is skipped.
   sink.total = contentLength > 0 ? static_cast<size_t>(contentLength) : 0;
 
-  auto buf = makeUniqueNoThrow<char[]>(READ_CHUNK);
-  if (!buf) {
-    LOG_ERR("HTTP", "OOM: %u byte read buffer", (unsigned)READ_CHUNK);
-    esp_http_client_cleanup(client);
-    return HttpDownloader::HTTP_ERROR;
-  }
-
+  redirect = nullptr;
   while (true) {
     if (sink.cancelFlag && *sink.cancelFlag) {
       esp_http_client_cleanup(client);
@@ -241,9 +256,8 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
   }
   return HttpDownloader::OK;
 }
-#endif  // !FREEINK_NET_WOLFSSL
 
-// All HTTP(S) fetches go through wolfSSL when it is the active TLS stack: it
+// Standard downloads go through wolfSSL when it is the active TLS stack: it
 // speaks TLS 1.3 and reads large bodies from servers where the esp_http_client/
 // mbedTLS path fails to connect or stalls mid-stream. Plain-http URLs still use a
 // WiFiClient inside runGetWolf, so this is safe for non-TLS targets too.
@@ -260,6 +274,16 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
 #endif
 }
 }  // namespace
+
+bool HttpDownloader::fetchVerified(const std::string& url, const char* userAgent, const DataCallback& onData) {
+  if (!url.starts_with("https://")) {
+    LOG_ERR("HTTP", "Verified download requires HTTPS");
+    return false;
+  }
+  Sink sink;
+  sink.write = onData;
+  return runGet(url, "", "", sink, userAgent) == OK;
+}
 
 bool HttpDownloader::fetchUrl(const std::string& url, Stream& outContent, const std::string& username,
                               const std::string& password) {

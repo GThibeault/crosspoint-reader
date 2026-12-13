@@ -5,9 +5,7 @@
 #include <string>
 
 /**
- * HTTP client utility for fetching content and downloading files. Built on
- * esp_http_client: https is verified against the CA bundle, plain http is
- * used for local servers (transport is chosen from the URL scheme).
+ * HTTP client utility for fetching content and downloading files.
  */
 class HttpDownloader {
  public:
@@ -44,6 +42,10 @@ class HttpDownloader {
    */
   static bool fetchUrl(const std::string& url, const DataCallback& onData, const std::string& username = "",
                        const std::string& password = "");
+
+  // Use esp_http_client with the CA bundle even on builds whose default
+  // wolfSSL transport has no trust store.
+  static bool fetchVerified(const std::string& url, const char* userAgent, const DataCallback& onData);
 
   /**
    * Download a file to the SD card with optional credentials.

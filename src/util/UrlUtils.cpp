@@ -66,6 +66,31 @@ std::string encodeUnsafeUrlChars(const std::string& url) {
   return out;
 }
 
+std::string wikipediaArticleUrl(std::string_view title) {
+  static constexpr std::string_view BASE = "https://en.wikipedia.org/w/rest.php/v1/page/";
+  static constexpr std::string_view END = "/html";
+  static constexpr char HEX[] = "0123456789ABCDEF";
+  // The HTTP client needs one contiguous URL. A 255-byte headword can
+  // expand to 765 bytes, so reserve once before starting TLS.
+  std::string url;
+  url.reserve(BASE.size() + 3 * title.size() + END.size());
+  url += BASE;
+  for (const unsigned char c : title) {
+    if (c == ' ') {
+      url += '_';
+    } else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+               c == '~' || (c == '.' && title != "." && title != "..")) {
+      url += c;
+    } else {
+      url += '%';
+      url += HEX[c >> 4];
+      url += HEX[c & 15];
+    }
+  }
+  url += END;
+  return url;
+}
+
 std::string buildUrl(const std::string& serverUrl, const std::string& path) {
   // If path is already an absolute URL (has protocol), use it directly
   if (path.find("://") != std::string::npos) {

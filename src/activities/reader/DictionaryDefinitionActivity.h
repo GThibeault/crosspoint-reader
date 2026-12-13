@@ -48,6 +48,7 @@ class DictionaryDefinitionActivity final : public ReaderActivity {
   BodyArea bodyArea() const;
   int subtitleHeight() const;
   void openMatchPicker();
+  void openWikipedia();
   void openMatch(int index);
   void prepareDefinition();
   void showError(StrId message);

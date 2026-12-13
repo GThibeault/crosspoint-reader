@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <string_view>
 
 namespace UrlUtils {
 
@@ -17,6 +18,9 @@ std::string extractHost(const std::string& url);
  * Percent-encode raw characters that esp_http_client rejects in a URL.
  */
 std::string encodeUnsafeUrlChars(const std::string& url);
+
+// Treat the literal StarDict title as a single MediaWiki REST path component.
+std::string wikipediaArticleUrl(std::string_view title);
 
 /**
  * Build full URL from server URL and path.
