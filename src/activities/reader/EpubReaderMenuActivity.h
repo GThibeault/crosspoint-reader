@@ -18,6 +18,7 @@ class EpubReaderMenuActivity final : public UiListActivity {
     NIGHT_MODE,
     FRONTLIGHT,
     GO_TO_PERCENT,
+    GO_TO_CHAPTER_PAGE,
     AUTO_PAGE_TURN,
     ROTATE_SCREEN,
     BOOKMARKS,
@@ -38,7 +39,7 @@ class EpubReaderMenuActivity final : public UiListActivity {
   static void buildMenuItems(std::vector<MenuItem>& items, bool hasLinks, bool hasBookmarks);
 
   explicit EpubReaderMenuActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& title,
-                                  const int currentPage, const int totalPages, const int bookProgressPercent,
+                                  const int currentPage, const int totalPages, const int chapterProgressPercent,
                                   const uint8_t currentOrientation, const bool hasLinks, bool hasBookmarks);
 
   void render(RenderLock&&) override;
@@ -49,7 +50,7 @@ class EpubReaderMenuActivity final : public UiListActivity {
   // fixed-capacity array avoids any heap allocation for the row list. Labels
   // are set once in the constructor (buildMenuRowItems()); buildScreen()
   // only refreshes rows whose values reflect live state.
-  static constexpr size_t MAX_MENU_ITEMS = 16;
+  static constexpr size_t MAX_MENU_ITEMS = 17;
   freeink::ui::ListItem menuRowItems[MAX_MENU_ITEMS]{};
   void buildMenuRowItems();
 
@@ -78,5 +79,5 @@ class EpubReaderMenuActivity final : public UiListActivity {
   const std::vector<const char*> pageTurnLabels = {I18N.get(StrId::STR_STATE_OFF), "1", "3", "6", "12"};
   int currentPage = 0;
   int totalPages = 0;
-  int bookProgressPercent = 0;
+  int chapterProgressPercent = 0;
 };

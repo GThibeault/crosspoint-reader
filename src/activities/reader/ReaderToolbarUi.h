@@ -31,7 +31,7 @@ class ReaderToolbarUi : public UiAppHost {
     // Toolbar
     const char* chapterTitle = nullptr;
     const char* pageInfo = nullptr;  // "12/40   51%"
-    int progressPermille = 0;        // 0..1000 book progress (scrub handle)
+    int progressPermille = 0;        // 0..1000 within the chapter (scrub handle)
     // Panel
     const char* panelTitle = nullptr;
     int itemCount = 0;

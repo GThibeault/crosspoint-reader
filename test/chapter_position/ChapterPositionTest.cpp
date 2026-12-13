@@ -35,6 +35,21 @@ TEST(ChapterPositionTest, UnknownTotalHasNoFraction) {
   EXPECT_FALSE((ChapterPosition{}).hasTotal());
 }
 
+TEST(ChapterPositionTest, ChapterSeekSpansFirstAndLastPages) {
+  EXPECT_EQ((ChapterPosition{0, 40}).seekPermille(), 0);
+  EXPECT_EQ((ChapterPosition{39, 40}).seekPermille(), 1000);
+  EXPECT_EQ((ChapterPosition{45, 40}).seekPermille(), 1000);
+  EXPECT_EQ((ChapterPosition{0, 40}).pageIndexAtPermille(-1), 0);
+  EXPECT_EQ((ChapterPosition{0, 40}).pageIndexAtPermille(500), 20);
+  EXPECT_EQ((ChapterPosition{0, 40}).pageIndexAtPermille(1001), 39);
+}
+
+TEST(ChapterPositionTest, ChapterSeekHandlesSinglePageAndUnknownTotals) {
+  EXPECT_EQ((ChapterPosition{0, 1}).seekPermille(), 0);
+  EXPECT_EQ((ChapterPosition{0, 1}).pageIndexAtPermille(1000), 0);
+  EXPECT_EQ((ChapterPosition{}).pageIndexAtPermille(1000), 0);
+}
+
 TEST(ChapterPositionTest, EvaluatesAtCompileTime) {
   static_assert(ChapterPosition{10, 48}.displayPage() == 11);
   static_assert(ChapterPosition{10, 48}.hasTotal());

@@ -29,8 +29,10 @@ class EpubReaderActivity final : public ReaderActivity {
   std::optional<uint32_t> cachedVisibleTextOffset;
   std::optional<uint32_t> currentPageVisibleOffset;
   std::optional<uint32_t> pendingOffsetJump;
-  bool pendingPercentJump = false;
-  float pendingSpineProgress = 0.0f;
+  std::optional<uint16_t> pendingChapterPermille;
+  std::optional<uint16_t> pendingChapterPage;
+  int chapterSeekSpineIndex = -1;
+  bool showChapterPageError = false;
   bool pendingScreenshot = false;
   bool pendingSyncSaveError = false;
   uint8_t pageLoadRetryCount = 0;
@@ -118,12 +120,12 @@ class EpubReaderActivity final : public ReaderActivity {
   void clearDeferredReposition();
   void rememberCurrentContentOffset();
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
-  void jumpToPercent(int percent);
+  void jumpWithinChapter(int permille);
+  void openChapterPagePicker();
   void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
   // Live section position, or the values cached before a child screen
   // released the section.
   ChapterPosition chapterPosition() const;
-  int bookPercentFor(const ChapterPosition& position) const;
   void openReaderMenu();
   // Toolbar reader menu (see Overlay above).
   bool usesToolbarMenu() const;

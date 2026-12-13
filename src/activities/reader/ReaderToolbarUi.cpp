@@ -19,7 +19,7 @@ constexpr fui::ActionId ACTION_DISMISS = 1;  // tap anywhere on the page above t
 constexpr fui::ActionId ACTION_TOOL = 2;     // value = 0 Contents, 1 Text, 2 More
 constexpr fui::ActionId ACTION_PREV = 3;     // scrub row: previous chapter
 constexpr fui::ActionId ACTION_NEXT = 4;     // scrub row: next chapter
-constexpr fui::ActionId ACTION_SCRUB = 5;    // progress track: dragPermille along the book
+constexpr fui::ActionId ACTION_SCRUB = 5;    // progress track: dragPermille within the chapter
 constexpr fui::ActionId ACTION_ROW = 6;      // panel list row, value = row index
 
 // Scrub row: two small round-cornered chapter buttons flanking a thin progress
@@ -68,8 +68,7 @@ ReaderToolbarUi::Routed ReaderToolbarUi::route(const MappedInputManager& input) 
   pending_.x = touch.snap.touchX;
   pending_.y = touch.snap.touchY;
   // Only the release commits a scrub: every held frame dispatches too
-  // (dragPermille set), and re-paginating a chapter per frame would be seconds
-  // of work per swipe.
+  // (dragPermille set), and changing the underlying page on every frame is too slow.
   if (pending_.event == Event::Scrub && !touch.snap.touchReleased) pending_.event = Event::None;
   return pending_;
 }
@@ -174,7 +173,7 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
     screen.button(stepProps_,
                   fui::Rect{static_cast<int16_t>(band.right() - kScrubButton), band.y, kScrubButton, kScrubButton});
 
-    // Progress: a 2px track with a solid round knob at the book position (the
+    // Progress: a 2px track with a solid round knob at the chapter position (the
     // fill edge IS the handle, so nothing else is drawn), the scrub hit rect
     // spanning the whole band height so a finger a little off the line still
     // scrubs. Tap-to-jump / drag arrive as dragPermille along this rect.
@@ -192,7 +191,7 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
                        fui::InputTouch | fui::InputDrag);
   }
 
-  // Meta line: chapter title (left), chapter page / book percent (right).
+  // Meta line: chapter title (left), chapter page and percentage (right).
   {
     const fui::Rect line = screen.takeTop(metaH, tokens.spaceSm);
     fui::TextStyle titleStyle = tokens.smallText;

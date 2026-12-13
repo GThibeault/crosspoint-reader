@@ -15,6 +15,7 @@
 #include <esp_system.h>
 
 #include <algorithm>
+#include <charconv>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -41,6 +42,7 @@
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "activities/settings/TextSettingsActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BookmarkUtil.h"
@@ -57,16 +59,6 @@ bool xteinkClassPanel() { return gpio.isXteinkDevice() || BoardConfig::isX4Pro()
 constexpr int PAGE_TURN_RATES[] = {1, 1, 3, 6, 12};
 constexpr size_t initialBookmarkCacheCapacity = 16;
 constexpr float bookmarkProgressEpsilon = 0.0001f;
-
-int clampPercent(int percent) {
-  if (percent < 0) {
-    return 0;
-  }
-  if (percent > 100) {
-    return 100;
-  }
-  return percent;
-}
 
 constexpr char READ_FOLDER[] = "/read";
 
@@ -244,14 +236,6 @@ ChapterPosition EpubReaderActivity::chapterPosition() const {
   return {nextPageNumber, cachedChapterTotalPageCount};
 }
 
-int EpubReaderActivity::bookPercentFor(const ChapterPosition& position) const {
-  if (!epub || epub->getBookSize() == 0 || !position.hasTotal()) return 0;
-  // The page index can run past the chapter's estimated total while it is still
-  // building, so the fraction is clamped before the cast.
-  const float fraction = epub->calculateProgress(currentSpineIndex, position.chapterFraction());
-  return static_cast<int>(std::clamp(fraction, 0.0f, 1.0f) * 100.0f + 0.5f);
-}
-
 void EpubReaderActivity::openReaderMenu() {
   pendingManualTurn = 0;
   if (usesToolbarMenu()) {
@@ -273,11 +257,11 @@ void EpubReaderActivity::openReaderMenu() {
   // Child screens (chapter list, text settings) release the section to free its
   // pagination buffers; chapterPosition() covers that with the cached position.
   const ChapterPosition position = chapterPosition();
-  const int bookProgressPercent = bookPercentFor(position);
+  const int chapterProgressPercent = (position.seekPermille() + 5) / 10;
 
   startActivityForResult(
       std::make_unique<EpubReaderMenuActivity>(renderer, mappedInput, epub->getTitle(), position.displayPage(),
-                                               position.totalPages, bookProgressPercent, SETTINGS.orientation,
+                                               position.totalPages, chapterProgressPercent, SETTINGS.orientation,
                                                !currentPageLinks.empty(), !cachedBookmarks.empty()),
       [this](const ActivityResult& result) {
         const auto& menu = std::get<MenuResult>(result.data);
@@ -451,8 +435,8 @@ bool EpubReaderActivity::performReaderAction(const ReaderAction action, const in
       return true;
     case ReaderAction::ActivateAtPoint: {
       if (!section || !epub || currentPageLinks.empty() || isAtEndOfBook()) return false;
-      const auto* link = EpubReaderUtils::linkAtPoint(currentPageLinks, x, y, currentPageLinkMarginLeft,
-                                                      currentPageLinkMarginTop);
+      const auto* link =
+          EpubReaderUtils::linkAtPoint(currentPageLinks, x, y, currentPageLinkMarginLeft, currentPageLinkMarginTop);
       if (!link) return false;
       automaticPageTurnActive = false;
       navigateToHref(link->href, true);
@@ -516,47 +500,57 @@ bool EpubReaderActivity::applyReaderOrientation(const uint8_t orientation) {
   return true;
 }
 
-void EpubReaderActivity::jumpToPercent(int percent) {
-  if (!epub) return;
-  const size_t bookSize = epub->getBookSize();
-  if (bookSize == 0) return;
-
-  percent = clampPercent(percent);
-
-  size_t targetSize =
-      (bookSize / 100) * static_cast<size_t>(percent) + (bookSize % 100) * static_cast<size_t>(percent) / 100;
-  if (percent >= 100) targetSize = bookSize - 1;
-
-  const int spineCount = epub->getSpineItemsCount();
-  if (spineCount == 0) return;
-
-  int targetSpineIndex = spineCount - 1;
-  size_t prevCumulative = 0;
-
-  for (int i = 0; i < spineCount; i++) {
-    const size_t cumulative = epub->getCumulativeSpineItemSize(i);
-    if (targetSize <= cumulative) {
-      targetSpineIndex = i;
-      prevCumulative = (i > 0) ? epub->getCumulativeSpineItemSize(i - 1) : 0;
-      break;
+void EpubReaderActivity::jumpWithinChapter(const int permille) {
+  RenderLock lock;
+  pendingManualTurn = 0;
+  chapterSeekSpineIndex = currentSpineIndex;
+  pendingChapterPage.reset();
+  pendingChapterPermille.reset();
+  if (permille <= 0) {
+    pendingChapterPage = 0;
+  } else {
+    pendingChapterPermille = std::min(permille, 1000);
+    if (section && (section->isBuilding() || section->isPartial())) {
+      discardOverlayPage();
+      nextPageNumber = section->currentPage;
+      if (!section->isBuilding()) section.reset();
     }
   }
-
-  const size_t cumulative = epub->getCumulativeSpineItemSize(targetSpineIndex);
-  const size_t spineSize = (cumulative > prevCumulative) ? (cumulative - prevCumulative) : 0;
-  pendingSpineProgress =
-      (spineSize == 0) ? 0.0f : static_cast<float>(targetSize - prevCumulative) / static_cast<float>(spineSize);
-  pendingSpineProgress = std::clamp(pendingSpineProgress, 0.0f, 1.0f);
-
-  {
-    RenderLock lock;
-    clearDeferredReposition();
-    currentSpineIndex = targetSpineIndex;
-    nextPageNumber = 0;
-    pendingPercentJump = true;
-    section.reset();
-  }
   requestUpdate();
+}
+
+void EpubReaderActivity::openChapterPagePicker() {
+  // Section page indices are stored as uint16_t. A number beyond the chapter's
+  // available pages is checked when pagination reaches it.
+  constexpr size_t MAX_PAGE_NUMBER_DIGITS = 5;
+  auto picker = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_GO_TO_CHAPTER_PAGE), "",
+                                                         MAX_PAGE_NUMBER_DIGITS, InputType::Number);
+  if (!picker) {
+    LOG_ERR("ERS", "OOM: chapter page picker");
+    openReaderMenu();
+    return;
+  }
+  startActivityForResult(std::move(picker), [this](const ActivityResult& result) {
+    const auto* entry = std::get_if<KeyboardResult>(&result.data);
+    if (result.isCancelled || !entry) {
+      openReaderMenu();
+      return;
+    }
+
+    int page = 0;
+    const char* end = entry->text.data() + entry->text.size();
+    const auto parsed = std::from_chars(entry->text.data(), end, page);
+    RenderLock lock;
+    if (parsed.ec == std::errc{} && parsed.ptr == end && page > 0 && page <= UINT16_MAX) {
+      pendingManualTurn = 0;
+      chapterSeekSpineIndex = currentSpineIndex;
+      pendingChapterPermille.reset();
+      pendingChapterPage = static_cast<uint16_t>(page - 1);
+    } else {
+      showChapterPageError = true;
+    }
+    requestUpdate();
+  });
 }
 
 void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action) {
@@ -696,18 +690,21 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       // Handled in-place by EpubReaderMenuActivity using the live frontlight HAL.
       break;
     case EpubReaderMenuActivity::MenuAction::GO_TO_PERCENT: {
-      const int initialPercent = bookPercentFor(chapterPosition());
+      const int initialPercent = (chapterPosition().seekPermille() + 5) / 10;
       startActivityForResult(
           std::make_unique<EpubReaderPercentSelectionActivity>(renderer, mappedInput, initialPercent),
           [this](const ActivityResult& result) {
             if (result.isCancelled) {
               openReaderMenu();
             } else {
-              jumpToPercent(std::get<PercentResult>(result.data).percent);
+              jumpWithinChapter(std::get<PercentResult>(result.data).percent * 10);
             }
           });
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::GO_TO_CHAPTER_PAGE:
+      openChapterPagePicker();
+      break;
     case EpubReaderMenuActivity::MenuAction::DICTIONARY: {
       openDictionaryWordSelect();
       break;
@@ -960,6 +957,8 @@ void EpubReaderActivity::renderBook() {
   };
 
   const auto showBuildError = [this]() {
+    pendingChapterPermille.reset();
+    pendingChapterPage.reset();
     renderer.clearScreen();
     GUI.drawPopup(renderer, tr(STR_INDEX_FAILED));
     automaticPageTurnActive = false;
@@ -970,6 +969,11 @@ void EpubReaderActivity::renderBook() {
 
   if (currentSpineIndex == epub->getSpineItemsCount()) {
     return;
+  }
+
+  if (chapterSeekSpineIndex != currentSpineIndex) {
+    pendingChapterPermille.reset();
+    pendingChapterPage.reset();
   }
 
   int orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft;
@@ -1022,7 +1026,7 @@ void EpubReaderActivity::renderBook() {
         LOG_DBG("ERS", "Cache not found, building...");
       }
 
-      const bool needsFullBuild = pendingPercentJump;
+      const bool needsFullBuild = pendingChapterPermille.has_value();
       if (needsFullBuild) {
         GUI.drawPopup(renderer, tr(STR_INDEXING));
         pagesUntilFullRefresh = 1;
@@ -1126,27 +1130,33 @@ void EpubReaderActivity::renderBook() {
       }
       pendingAnchor.clear();
     }
+  }
 
-    if (pendingPercentJump && section->pageCount > 0) {
-      int newPage = static_cast<int>(pendingSpineProgress * static_cast<float>(section->pageCount));
-      if (newPage >= section->pageCount) newPage = section->pageCount - 1;
-      section->currentPage = newPage;
-      pendingPercentJump = false;
+  if (pendingChapterPermille && section->isBuilding()) {
+    showBuildPopup(renderer, pagesUntilFullRefresh);
+    GfxRenderer::FrameBufferLoan loan(renderer);
+    if (!section->buildSomeMore(0)) {
+      LOG_ERR("ERS", "Failed to finish indexing for chapter scrub");
+      section.reset();
+      loan.end();
+      showBuildError();
+      return;
     }
   }
 
-  if (section->isPartial() && section->currentPage >= static_cast<int>(section->pageCount)) {
+  const int requiredPage = pendingChapterPage ? *pendingChapterPage : section->currentPage;
+  if (requiredPage >= section->pageCount && (section->isPartial() || (pendingChapterPage && section->isBuilding()))) {
     GUI.drawPopup(renderer, tr(STR_INDEXING));
     pagesUntilFullRefresh = 1;
   }
-  while (section->isPartial() && section->currentPage >= static_cast<int>(section->pageCount)) {
+  while (section->isPartial() && requiredPage >= section->pageCount) {
     if (!section->isBuilding() && !section->startBuild(renderSpec)) {
       LOG_ERR("ERS", "Failed to start partial extension build");
       section.reset();
       showBuildError();
       return;
     }
-    while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
+    while (!section->isBuildComplete() && requiredPage >= section->pageCount) {
       if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
         LOG_ERR("ERS", "Failed during incremental section build");
         section.reset();
@@ -1156,7 +1166,7 @@ void EpubReaderActivity::renderBook() {
     }
   }
   if (section->isBuilding()) {
-    while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
+    while (!section->isBuildComplete() && requiredPage >= section->pageCount) {
       if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
         LOG_ERR("ERS", "Failed during incremental section build");
         section.reset();
@@ -1173,9 +1183,27 @@ void EpubReaderActivity::renderBook() {
 
   applyDeferredReposition();
 
+  if (pendingChapterPermille) {
+    section->currentPage = chapterPosition().pageIndexAtPermille(*pendingChapterPermille);
+    pendingChapterPermille.reset();
+    clearDeferredReposition();
+  }
+  if (pendingChapterPage) {
+    if (*pendingChapterPage < section->pageCount) {
+      section->currentPage = *pendingChapterPage;
+      clearDeferredReposition();
+    } else {
+      LOG_DBG("ERS", "Requested chapter page %u exceeds %u pages", static_cast<unsigned>(*pendingChapterPage) + 1,
+              static_cast<unsigned>(section->pageCount));
+      showChapterPageError = true;
+    }
+    pendingChapterPage.reset();
+  }
+
   renderer.clearScreen();
 
   if (section->pageCount == 0) {
+    showChapterPageError = false;
     LOG_DBG("ERS", "No pages to render");
     renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_EMPTY_CHAPTER), true, EpdFontFamily::BOLD);
     renderStatusBar();
@@ -1259,6 +1287,10 @@ void EpubReaderActivity::renderBook() {
 
   if (showDictionaryMessage) {
     GUI.drawPopup(renderer, tr(STR_DICT_NO_DICT_SET));
+  }
+  if (showChapterPageError) {
+    showChapterPageError = false;
+    GUI.drawPopup(renderer, tr(STR_CHAPTER_PAGE_OUT_OF_RANGE));
   }
 
   // Toolbar menu: overlay the toolbar / panel on top of the freshly rendered page.
@@ -1828,15 +1860,13 @@ void EpubReaderActivity::renderOverlay() {
 
   if (overlay == Overlay::Toolbar) {
     chapterTitle = currentChapterTitle();
-    const int pageCount = section->estimatedTotalPages();
-    const float chapterProgress =
-        pageCount > 0 ? static_cast<float>(section->currentPage + 1) / static_cast<float>(pageCount) : 0.0f;
-    const float bookProgress = epub->calculateProgress(currentSpineIndex, chapterProgress);
-    pageInfo = std::to_string(section->currentPage + 1) + "/" + std::to_string(pageCount) + "   " +
-               std::to_string(clampPercent(static_cast<int>(bookProgress * 100.0f + 0.5f))) + "%";
+    const ChapterPosition position = chapterPosition();
+    const int permille = position.seekPermille();
+    pageInfo = std::to_string(position.displayPage()) + "/" + std::to_string(position.totalPages) + "   " +
+               std::to_string((permille + 5) / 10) + "%";
     model.chapterTitle = chapterTitle.c_str();
     model.pageInfo = pageInfo.c_str();
-    model.progressPermille = static_cast<int>(bookProgress * 1000.0f + 0.5f);
+    model.progressPermille = permille;
     toolbarUi->setModel(model);
     toolbarUi->render();
     return;
@@ -1909,13 +1939,15 @@ void EpubReaderActivity::handleOverlayInput() {
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
   };
 
-  // Jump to another spine item (chapter scrub). The overlay stays up and is
+  // Jump to another spine item with the chapter arrows. The overlay stays up and is
   // re-drawn over the new page by renderBook().
   const auto gotoSpine = [this](int target) {
     const int spineCount = epub->getSpineItemsCount();
     target = std::clamp(target, 0, spineCount - 1);
     if (target != currentSpineIndex) {
       RenderLock lock;
+      pendingChapterPermille.reset();
+      pendingChapterPage.reset();
       clearDeferredReposition();
       nextPageNumber = 0;
       currentSpineIndex = target;
@@ -1948,9 +1980,7 @@ void EpubReaderActivity::handleOverlayInput() {
         gotoSpine(currentSpineIndex + 1);
         return;
       case ReaderToolbarUi::Event::Scrub:
-        gotoSpine(static_cast<int>((static_cast<float>(routed.permille) / 1000.0f) *
-                                       static_cast<float>(epub->getSpineItemsCount() - 1) +
-                                   0.5f));
+        jumpWithinChapter(routed.permille);
         return;
       default:
         break;

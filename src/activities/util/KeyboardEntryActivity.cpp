@@ -95,6 +95,15 @@ const fui::KeyboardKey URL_SNIP_BOTTOM[] = {UKS("abc", fui::KeyKind::Mode, fui::
                                             UKS("Del", fui::KeyKind::Delete, fui::QWERTY_KEY_BACKSPACE, 2),
                                             UKS("OK", fui::KeyKind::Ok, fui::QWERTY_KEY_ENTER, 2)};
 
+constexpr fui::KeyboardKey NUMBER_ROW1[] = {UK("1", "1", '1'), UK("2", "2", '2'), UK("3", "3", '3')};
+constexpr fui::KeyboardKey NUMBER_ROW2[] = {UK("4", "4", '4'), UK("5", "5", '5'), UK("6", "6", '6')};
+constexpr fui::KeyboardKey NUMBER_ROW3[] = {UK("7", "7", '7'), UK("8", "8", '8'), UK("9", "9", '9')};
+constexpr fui::KeyboardKey NUMBER_BOTTOM[] = {UKS("Del", fui::KeyKind::Delete, fui::QWERTY_KEY_BACKSPACE, 1),
+                                              UK("0", "0", '0'), UKS("OK", fui::KeyKind::Ok, fui::QWERTY_KEY_ENTER, 1)};
+constexpr fui::KeyboardRow NUMBER_ROWS[] = {
+    {NUMBER_ROW1, 3, 0}, {NUMBER_ROW2, 3, 0}, {NUMBER_ROW3, 3, 0}, {NUMBER_BOTTOM, 3, 0}};
+constexpr fui::KeyboardLayout NUMBER_LAYOUT{NUMBER_ROWS, 4};
+
 #undef UK
 #undef UKA
 #undef UKW
@@ -147,6 +156,7 @@ void KeyboardEntryActivity::onEnter() {
 void KeyboardEntryActivity::onExit() { Activity::onExit(); }
 
 const fui::KeyboardLayout& KeyboardEntryActivity::currentLayout() const {
+  if (inputType == InputType::Number) return NUMBER_LAYOUT;
   if (symbols) return fui::builtinKeyboardLayout(layoutId, shifted, true);
   if (inputType == InputType::Url) {
     if (urlPanel) return URL_SNIPPET_LAYOUT;
@@ -925,7 +935,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
       if (!text.empty()) {
         drawTip(tr(STR_KB_HINT_CLEAR_TEXT), y);
       }
-    } else if (symbols) {
+    } else if (symbols || inputType == InputType::Number) {
       if (!text.empty()) {
         drawTip(tr(STR_KB_HINT_CLEAR_TEXT), y);
       }
