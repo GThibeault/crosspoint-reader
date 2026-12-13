@@ -288,8 +288,9 @@ bool DictionaryDefinitionActivity::layoutHtmlPages() {
 
 ReaderText DictionaryDefinitionActivity::textForLookup(const int x, const int y) {
   const BodyArea body = bodyArea();
+  const auto* dictionary = dict.sourceName(matches[currentMatch]);
   if (!pages.empty()) {
-    return {.borrowed = pages[currentPage].get(), .left = body.x, .top = body.y};
+    return {.borrowed = pages[currentPage].get(), .left = body.x, .top = body.y, .dictionary = dictionary};
   }
 
   // Plain definitions have line spans instead of a Page. Return a view
@@ -322,7 +323,7 @@ ReaderText DictionaryDefinitionActivity::textForLookup(const int x, const int y)
       const int wordX = body.x + measureSpan(fontId, definition.c_str() + line.start, tokenStart - line.start);
       const int wordWidth = measureSpan(fontId, definition.c_str() + tokenStart, cursor - tokenStart);
       if (x >= wordX - TOUCH_SLOP && x < wordX + wordWidth + TOUCH_SLOP) {
-        return {.word = std::string_view(definition).substr(tokenStart, cursor - tokenStart)};
+        return {.word = std::string_view(definition).substr(tokenStart, cursor - tokenStart), .dictionary = dictionary};
       }
     }
     return {};

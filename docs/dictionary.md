@@ -50,7 +50,9 @@ On the very first lookup with a dictionary (and again whenever the `.idx` or `.s
 
 ## The Definition Screen
 
-The first match opens immediately. When there are other hits, tap **more results** under the headword or press **Confirm** to open the list. The list shows each headword and the filename stem of its dictionary. Choosing another result opens it on its first page.
+From a book, the first match opens immediately. From a definition, the reader prefers a match in the dictionary you're reading, including one you selected by cycling through results. If that dictionary has no match, the first available result opens. The preference lasts only for that lookup.
+
+When there are other hits, tap **more results** under the headword or press **Confirm** to open the list. The list keeps its usual order and highlights the current match. It shows each headword and the filename stem of its dictionary. Choosing another result opens it on its first page.
 
 The definition screen shows the matched headword at the top and the definition text below, with a page counter for long definitions.
 
@@ -70,11 +72,15 @@ Offline lookups and cycling between matches stay entirely on the device. To read
 
 The reader connects to Wi-Fi and requests the article from English Wikipedia over HTTPS. **Back** cancels during the transfer. When the download finishes, the reader turns Wi-Fi off and lays out pages as you read. Use the usual page buttons or touch controls. With long-press chapter skipping enabled, hold a page button to jump ten pages. The counter shows the total once the last page has been laid out.
 
-While reading an article, hold a word until it highlights, then lift to look it up in your offline dictionaries. Drag before lifting to select a phrase on the same page. With buttons, press **Confirm** to select a word, move with the directional buttons, then press **Confirm** again to look it up. **Back** closes the definition and returns to the article (through word selection if using buttons). Choosing **Wikipedia** from a definition opens a new article in place of the current one.
+While reading a full article, hold a word until it highlights. Drag before lifting to select a phrase on the same page. With buttons, press **Confirm** to select a word, move with the directional buttons, then press **Confirm** again.
+
+The reader sends the selection directly to English Wikipedia as an article title. For example, selecting **Alexander the Great** on the **Alexander** page opens the full article. This works independently of any offline Wikipedia dictionary. Selecting text in a StarDict summary still searches locally.
+
+If the new article cannot be downloaded, the reader tries your offline dictionaries. Press **Back** to close the definition and resume the previous article. Cancelling the connection or download also keeps your place. A successful download replaces the previous article.
 
 The reading view keeps headings, paragraphs, bold, italics, bullet lists, and link text. It omits images, interactive links, most navigation and citation lists, and infoboxes. Table rows are reduced to text. Downloads over 32 MiB stop with an error.
 
-**Back** returns to the saved book position. To make room for Wi-Fi, opening the article closes the dictionary screens. The reader removes its temporary files (`/.crosspoint/article.xhtml.tmp`, `article.pages.tmp`, and `article.offsets.tmp`) on exit, cancellation, or error. If power is lost, it checks for and removes those files at the next boot. Opening an article again requires a fresh download.
+**Back** from an article returns to the saved book position. To make room for Wi-Fi, opening the article closes the dictionary screens. The reader alternates between `article.xhtml.tmp` and `article.next.tmp` in `/.crosspoint/` during downloads. It removes the unused copy after each transfer and clears both files plus `article.pages.tmp` and `article.offsets.tmp` on exit or at the next boot after power loss. Opening an article again requires a fresh download.
 
 ## Where to find dictionaries
 

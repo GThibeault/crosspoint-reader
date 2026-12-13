@@ -18,12 +18,14 @@
 class DictionaryDefinitionActivity final : public PagedReaderActivity {
  public:
   explicit DictionaryDefinitionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, Dictionary& dict,
-                                        Dictionary::Matches&& matches, std::string&& definition, bool htmlDefinition)
+                                        Dictionary::Matches&& matches, int initialMatch, std::string&& definition,
+                                        bool htmlDefinition)
       : PagedReaderActivity("DictionaryDefinition", renderer, mappedInput),
         dict(dict),
         matches(std::move(matches)),
         definition(std::move(definition)),
-        htmlDefinition(htmlDefinition) {}
+        htmlDefinition(htmlDefinition),
+        currentMatch(initialMatch) {}
 
   static StrId lookupMessage(Dictionary::LookupResult result);
   void onEnter() override;
@@ -68,7 +70,7 @@ class DictionaryDefinitionActivity final : public PagedReaderActivity {
   const Dictionary::Matches matches;
   std::string definition;
   bool htmlDefinition;
-  int currentMatch = 0;
+  int currentMatch;
   const char* errorMessage = nullptr;
   unsigned long errorTime = 0;
   // Styled path: reader-identical Pages laid out from the HTML definition.

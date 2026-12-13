@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Result of an index search — file location of a definition without reading it.
@@ -91,6 +92,8 @@ class Dictionary {
 
   // Search each source in order, keeping index matches without loading the definition bodies.
   LookupResult findMatches(const char* word, Matches& matches);
+  static std::string cleanWord(const char* word);
+  int initialMatch(const Matches& matches, std::string_view preferredSource) const;
   const char* sourceName(const Match& match) const;
   LookupResult readMatch(const Match& match, std::string& definition, bool& htmlDefinition);
 
@@ -123,7 +126,6 @@ class Dictionary {
   bool buildCurrentIndex(void (*yieldFn)(void*), void* ctx, IndexResult* outResult);
   LookupResult findSourceMatches(const std::string& cleaned, std::vector<std::string>& variants, bool& variantsReady,
                                  Matches& matches);
-  static std::string cleanWord(const char* word);
 
   // Compose "<basePath><suffix>" into a caller-supplied stack buffer. The
   // lookup path runs this instead of `basePath + suffix` so path construction

@@ -13,6 +13,7 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "DictionaryWordSelectActivity.h"
 #include "ReaderUtils.h"
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
@@ -31,7 +32,29 @@ constexpr unsigned long PROGRESS_INTERVAL_MS = 2000;
 
 void WikipediaActivity::onEnter() {
   PagedReaderActivity::onEnter();
-  if (auto* fonts = renderer.getFontCacheManager()) fonts->releaseSdFontCaches();
+  connect();
+}
+
+void WikipediaActivity::presentWordSelector(std::unique_ptr<DictionaryWordSelectActivity> selector) {
+  // The selector releases the page and word boxes before Wi-Fi starts.
+  pendingTitle.clear();
+  selector->returnSelectionTo(pendingTitle);
+  startActivityForResult(std::move(selector), [this](const ActivityResult&) {
+    if (!pendingTitle.empty() && pendingTitle != title) connect();
+  });
+}
+
+void WikipediaActivity::connect() {
+  {
+    RenderLock lock(*this);
+    state = State::Connecting;
+    article.suspendLayout();
+    downloadedKB = 0;
+    cancelled = false;
+    goHome = false;
+    errorMessage = StrId::STR_WIKI_UNAVAILABLE;
+    if (auto* fonts = renderer.getFontCacheManager()) fonts->releaseSdFontCaches();
+  }
   if (WiFi.status() == WL_CONNECTED) {
     connected(true);
     return;
@@ -40,7 +63,7 @@ void WikipediaActivity::onEnter() {
   if (!wifi) {
     LOG_ERR("WIKI", "OOM: Wi-Fi selection");
     errorMessage = StrId::STR_MEMORY_ERROR;
-    state = State::Error;
+    state = pendingTitle.empty() ? State::Error : State::Reading;
     requestUpdate();
     return;
   }
@@ -48,6 +71,7 @@ void WikipediaActivity::onEnter() {
 }
 
 void WikipediaActivity::connected(bool success) {
+  const bool nested = !pendingTitle.empty();
   if (success) {
     {
       RenderLock lock(*this);
@@ -63,26 +87,40 @@ void WikipediaActivity::connected(bool success) {
   WiFi.mode(WIFI_OFF);
   {
     RenderLock lock(*this);
+    article.finishDownload(success);
     if (success) {
+      if (nested) title = std::move(pendingTitle);
+      currentPage = 0;
+      pendingManualTurn = 0;
       Hyphenator::setPreferredLanguage("en");
-    } else {
+    } else if (!nested) {
       article.clear();
     }
     ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
     if (auto* fonts = renderer.getFontCacheManager()) fonts->releaseSdFontCaches();
-    state = success ? State::Reading : State::Error;
+    state = success || nested ? State::Reading : State::Error;
   }
   if (goHome) {
     onGoHome();
-  } else if (cancelled) {
+  } else if (cancelled && !nested) {
     returnToBook();
+  } else if (!success && nested && !cancelled && SETTINGS.dictionaryName[0]) {
+    // Borrow the failed title from this suspended screen for an offline lookup.
+    auto fallback =
+        makeUniqueNoThrow<DictionaryWordSelectActivity>(renderer, mappedInput, ReaderText{.word = pendingTitle});
+    if (fallback) {
+      activityManager.pushActivity(std::move(fallback));
+      return;
+    }
+    LOG_ERR("WIKI", "OOM: offline lookup");
+    requestUpdate();
   } else {
     requestUpdate();
   }
 }
 
 bool WikipediaActivity::download(StrId& error) {
-  HalFile file = Storage.open(HtmlArticlePages::HTML_PATH, O_WRONLY | O_CREAT | O_TRUNC);
+  HalFile file = Storage.open(article.downloadPath(), O_WRONLY | O_CREAT | O_TRUNC);
   if (!file) {
     LOG_ERR("WIKI", "Cannot create temporary article");
     error = StrId::STR_WIKI_STORAGE;
@@ -97,7 +135,7 @@ bool WikipediaActivity::download(StrId& error) {
     error = StrId::STR_MEMORY_ERROR;
     return false;
   }
-  const auto url = UrlUtils::wikipediaArticleUrl(title);
+  const auto url = UrlUtils::wikipediaArticleUrl(pendingTitle.empty() ? title : pendingTitle);
   LOG_DBG("WIKI", "Before HTTPS: %u free, %u max block", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP ||
       ESP.getMaxAllocHeap() < HttpDownloader::MIN_TLS_MAX_ALLOC) {
@@ -227,7 +265,7 @@ void WikipediaActivity::renderPage() {
   const int y = safe.y + top + metrics.topPadding + metrics.headerHeight;
   const int width = safe.width - left - right - 2 * inset;
   const int height = safe.y + safe.height - bottom - metrics.verticalSpacing - y;
-  if (pageBounds.width != width || pageBounds.height != height) {
+  if (article.needsLayout(currentPage) || pageBounds.width != width || pageBounds.height != height) {
     if (!article.begin(renderer, width, height)) {
       errorMessage = StrId::STR_PAGE_LOAD_ERROR;
       state = State::Error;

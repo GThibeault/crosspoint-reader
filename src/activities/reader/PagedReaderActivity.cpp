@@ -20,8 +20,12 @@ bool PagedReaderActivity::openDictionaryWordSelect(const int x, const int y) {
     LOG_ERR("READER", "OOM: dictionary word selection");
     return true;
   }
-  activityManager.pushActivity(std::move(selector));
+  presentWordSelector(std::move(selector));
   return true;
+}
+
+void PagedReaderActivity::presentWordSelector(std::unique_ptr<DictionaryWordSelectActivity> selector) {
+  activityManager.pushActivity(std::move(selector));
 }
 
 bool PagedReaderActivity::handleMenuHold(const bool homeKey, const unsigned long heldMs) {

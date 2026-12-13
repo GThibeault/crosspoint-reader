@@ -21,6 +21,7 @@ class WikipediaActivity final : public PagedReaderActivity {
 
  private:
   enum class State { Connecting, Downloading, Reading, Error };
+  void connect();
   void connected(bool success);
   bool download(StrId& error);
   void returnToBook();
@@ -28,12 +29,14 @@ class WikipediaActivity final : public PagedReaderActivity {
   bool updateReaderState() override;
   bool onReaderConfirm() override { return openDictionaryWordSelect(); }
   ReaderText textForLookup(int x, int y) override;
+  void presentWordSelector(std::unique_ptr<DictionaryWordSelectActivity> selector) override;
   bool pageTurn(bool forward) override { return skipPages(forward ? 1 : -1); }
   bool skipPages(int amount) override;
   void showMessage(const char* message);
   void renderPage();
 
-  const std::string title;
+  std::string title;
+  std::string pendingTitle;
   HtmlArticlePages article;
   std::atomic<State> state{State::Connecting};
   StrId errorMessage = StrId::STR_WIKI_UNAVAILABLE;

@@ -14,6 +14,8 @@ struct ReaderText {
   int left = 0;
   int top = 0;
   std::string_view word{};
+  // The suspended definition owns the source name throughout selection.
+  std::string_view dictionary{};
 
   const Page* page() const { return owned ? owned.get() : borrowed; }
 };

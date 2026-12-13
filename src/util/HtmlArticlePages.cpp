@@ -14,8 +14,29 @@ constexpr char OFFSETS_PATH[] = "/.crosspoint/article.offsets.tmp";
 }  // namespace
 
 void HtmlArticlePages::removeFiles() {
-  for (const char* file : {HTML_PATH, PAGES_PATH, OFFSETS_PATH}) {
+  for (const char* file : {HTML_PATH, NEXT_PATH, PAGES_PATH, OFFSETS_PATH}) {
     if (Storage.exists(file) && !Storage.remove(file)) LOG_ERR("ARTICLE", "Cannot remove %s", file);
+  }
+}
+
+void HtmlArticlePages::suspendLayout() {
+  // Release the parser for TLS. Cached pages remain seekable on a miss.
+  // Only a turn beyond the cached range needs to rebuild the layout.
+  if (!parser) return;
+  parser.reset();
+  suspended = true;
+}
+
+const char* HtmlArticlePages::downloadPath() const { return count && path == HTML_PATH ? NEXT_PATH : HTML_PATH; }
+
+void HtmlArticlePages::finishDownload(const bool success) {
+  const char* target = downloadPath();
+  if (success && path == target) return;
+  const char* discard = success ? path.c_str() : target;
+  if (Storage.exists(discard) && !Storage.remove(discard)) LOG_ERR("ARTICLE", "Cannot remove %s", discard);
+  if (success) {
+    close();
+    path = target;
   }
 }
 
@@ -25,6 +46,7 @@ void HtmlArticlePages::close() {
   if (pages) pages.close();
   if (offsets) offsets.close();
   count = 0;
+  suspended = false;
   failed = false;
 }
 

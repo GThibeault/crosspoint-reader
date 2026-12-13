@@ -3,6 +3,8 @@
 #include "ReaderText.h"
 #include "activities/Activity.h"
 
+class DictionaryWordSelectActivity;
+
 // Shared input and action dispatch for paged content. Book persistence,
 // layout and rendering belong to the concrete reader.
 class PagedReaderActivity : public Activity {
@@ -26,6 +28,7 @@ class PagedReaderActivity : public Activity {
   // Called under the render lock. Negative coordinates request button selection.
   virtual ReaderText textForLookup(int x, int y) { return {}; }
   bool openDictionaryWordSelect(int x = -1, int y = -1);
+  virtual void presentWordSelector(std::unique_ptr<DictionaryWordSelectActivity> selector);
 
   virtual bool pageTurn(bool isForward) = 0;
   virtual bool skipPages(int amount) { return pageTurn(amount > 0); }

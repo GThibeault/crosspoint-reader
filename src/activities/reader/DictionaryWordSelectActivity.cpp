@@ -56,7 +56,7 @@ void DictionaryWordSelectActivity::onEnter() {
   lineHeight = renderer.getLineHeight(fontId);
   extractWords();
 
-  if (isDirectLookup()) {
+  if (directLookup) {
     selected = wordAt(initialTouchX, initialTouchY);
     if (selected < 0) {
       finish();
@@ -238,7 +238,7 @@ void DictionaryWordSelectActivity::performLookup() {
     if (selected < 0 || selected >= static_cast<int>(words.size())) return;
     lookupWord = words[selected].text;
     if (touchAnchor >= 0 && touchAnchor != selected) {
-      if (!buildPhrase(phrase, sizeof(phrase), false, hasLineHyphen)) {
+      if (!buildPhrase(phrase, sizeof(phrase), selectionOutput != nullptr, hasLineHyphen)) {
         RenderLock lock(*this);
         popup = Popup::Error;
         popupMsg = StrId::STR_DICT_SELECTION_TOO_LONG;
@@ -248,6 +248,12 @@ void DictionaryWordSelectActivity::performLookup() {
       }
       lookupWord = phrase;
     }
+  }
+
+  if (selectionOutput) {
+    *selectionOutput = Dictionary::cleanWord(lookupWord);
+    finish();
+    return;
   }
 
   if (!dictOpenAttempted) {
@@ -285,24 +291,25 @@ void DictionaryWordSelectActivity::performLookup() {
   Popup failure = Popup::Error;
   StrId error = StrId::STR_DICT_LOW_MEMORY;
   if (result == Dictionary::LookupResult::Found) {
-    if (isDirectLookup()) {
+    const int initialMatch = dict.initialMatch(matches, source.dictionary);
+    if (directLookup) {
       RenderLock lock(*this);
       source = {};
       std::vector<WordBox>().swap(words);
     }
     std::string definition;
     bool html = false;
-    const auto readResult = dict.readMatch(matches[0], definition, html);
+    const auto readResult = dict.readMatch(matches[initialMatch], definition, html);
     if (readResult == Dictionary::LookupResult::Found) {
       auto destination = makeUniqueNoThrow<DictionaryDefinitionActivity>(
-          renderer, mappedInput, dict, std::move(matches), std::move(definition), html);
+          renderer, mappedInput, dict, std::move(matches), initialMatch, std::move(definition), html);
       if (destination) {
         {
           RenderLock lock(*this);
           popup = Popup::None;
         }
         startActivityForResult(std::move(destination), [this](const ActivityResult&) {
-          if (isDirectLookup()) finish();
+          if (directLookup) finish();
         });
         return;
       }
@@ -351,7 +358,7 @@ bool DictionaryWordSelectActivity::handleTouch() {
     trackingTouch = false;
     if (mappedInput.wasScreenTouchReleased()) {
       performLookup();
-    } else if (isDirectLookup()) {
+    } else if (directLookup) {
       finish();
     } else {
       RenderLock lock(*this);
@@ -376,7 +383,7 @@ bool DictionaryWordSelectActivity::handleTouch() {
 void DictionaryWordSelectActivity::loop() {
   if (popup == Popup::NotFound || popup == Popup::Error) {
     if (millis() - popupTime >= POPUP_DURATION_MS) {
-      if (isDirectLookup()) {
+      if (directLookup) {
         finish();
         return;
       }
@@ -497,7 +504,7 @@ void DictionaryWordSelectActivity::render(RenderLock&&) {
     renderer.getFontCacheManager()->prewarmCache(
         fontId, words[end].text, static_cast<uint8_t>(1u << (static_cast<uint8_t>(words[end].style) & 0x03)));
     if (drawHighlightWithSnapshot(end)) {
-      if (!isDirectLookup()) drawHints();
+      if (!directLookup) drawHints();
       renderer.displayBuffer(HalDisplay::FAST_REFRESH);
       return;
     }
@@ -526,7 +533,7 @@ void DictionaryWordSelectActivity::render(RenderLock&&) {
     drawHighlightWithSnapshot(end);
   }
 
-  if (!isDirectLookup()) drawHints();
+  if (!directLookup) drawHints();
 
   if (popup != Popup::None) {
     // The popup overdraws the page, so the snapshot no longer matches the

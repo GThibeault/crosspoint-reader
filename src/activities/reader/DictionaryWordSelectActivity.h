@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "ReaderText.h"
@@ -15,12 +16,15 @@
 class DictionaryWordSelectActivity final : public Activity {
  public:
   explicit DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, ReaderText text,
-                                        int initialTouchX, int initialTouchY)
+                                        int initialTouchX = -1, int initialTouchY = -1)
       : Activity("DictionaryWordSelect", renderer, mappedInput),
         source(std::move(text)),
         initialTouchX(initialTouchX),
-        initialTouchY(initialTouchY) {}
+        initialTouchY(initialTouchY),
+        directLookup(!source.word.empty() || (initialTouchX >= 0 && initialTouchY >= 0)) {}
 
+  // The parent stays on the stack and handles the selection after we close.
+  void returnSelectionTo(std::string& text) { selectionOutput = &text; }
   void onEnter() override;
   void loop() override;
   void render(RenderLock&&) override;
@@ -47,13 +51,14 @@ class DictionaryWordSelectActivity final : public Activity {
   bool handleTouch();
   bool buildPhrase(char* phrase, size_t capacity, bool removeLineHyphens, bool& hasLineHyphen) const;
   void performLookup();
-  bool isDirectLookup() const { return initialTouchX >= 0 && initialTouchY >= 0; }
   bool drawHighlightWithSnapshot(int wordIndex);
   void drawHints() const;
 
   ReaderText source;
   const int initialTouchX;
   const int initialTouchY;
+  const bool directLookup;
+  std::string* selectionOutput = nullptr;
   int fontId = 0;
   int lineHeight = 0;
   int spaceWidth = 0;

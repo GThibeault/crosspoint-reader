@@ -751,6 +751,17 @@ Dictionary::LookupResult Dictionary::findSourceMatches(const std::string& cleane
   return synonymFailed ? LookupResult::ReadError : LookupResult::NotFound;
 }
 
+int Dictionary::initialMatch(const Matches& matches, const std::string_view preferredSource) const {
+  // Each lookup reopens the folder. Match by stem across scans, keeping
+  // the exact spelling first within a source and the picker order intact.
+  if (!preferredSource.empty()) {
+    for (size_t i = 0; i < matches.size(); ++i) {
+      if (preferredSource == sourceName(matches[i])) return static_cast<int>(i);
+    }
+  }
+  return 0;
+}
+
 const char* Dictionary::sourceName(const Match& match) const {
   const auto& path = sources[match.sourceIndex].basePath;
   return path.c_str() + (path.find_last_of('/') + 1);
