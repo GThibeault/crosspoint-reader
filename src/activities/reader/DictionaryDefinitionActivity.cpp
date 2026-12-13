@@ -11,7 +11,6 @@
 #include <cstdio>
 
 #include "CrossPointSettings.h"
-#include "DictionaryWordSelectActivity.h"
 #include "ReaderUtils.h"
 #include "WikipediaActivity.h"
 #include "activities/UiListActivity.h"
@@ -116,9 +115,7 @@ StrId DictionaryDefinitionActivity::lookupMessage(const Dictionary::LookupResult
 }
 
 void DictionaryDefinitionActivity::onEnter() {
-  // This stacked reader surface must not run the underlying book's
-  // load/persistence path.
-  Activity::onEnter();
+  PagedReaderActivity::onEnter();
   RenderLock lock(*this);
   prepareDefinition();
   requestUpdate();
@@ -135,7 +132,7 @@ void DictionaryDefinitionActivity::prepareDefinition() {
 }
 
 void DictionaryDefinitionActivity::onExit() {
-  Activity::onExit();
+  PagedReaderActivity::onExit();
   if (auto* fcm = renderer.getFontCacheManager()) {
     fcm->releaseSdFontCaches();
   }
@@ -177,14 +174,7 @@ bool DictionaryDefinitionActivity::updateReaderState() {
   int x, y;
   const bool tappedSubtitle =
       mappedInput.wasScreenTapped(x, y) && x >= body.x && x < body.x + body.width && y >= body.y - height && y < body.y;
-  if (tappedSubtitle || mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    if (matches.size() == 1) {
-      openWikipedia();
-    } else {
-      openMatchPicker();
-    }
-    return true;
-  }
+  if (tappedSubtitle) return onReaderConfirm();
   if (matches.size() <= 1) return false;
 
   int direction = 0;
@@ -270,9 +260,13 @@ void DictionaryDefinitionActivity::showError(const StrId message) {
   requestUpdate();
 }
 
-bool DictionaryDefinitionActivity::performReaderAction(const ReaderAction action, const int x, const int y) {
-  if (action != ReaderAction::LookupAtPoint) return false;
-  return openLookupAt(x, y);
+bool DictionaryDefinitionActivity::onReaderConfirm() {
+  if (matches.size() == 1) {
+    openWikipedia();
+  } else {
+    openMatchPicker();
+  }
+  return true;
 }
 
 // Styled path: lay the HTML definition out through the EPUB chapter parser
@@ -292,38 +286,18 @@ bool DictionaryDefinitionActivity::layoutHtmlPages() {
   return true;
 }
 
-bool DictionaryDefinitionActivity::findWordAt(const int x, const int y, const char*& word,
-                                              uint32_t& terminatorOffset) const {
-  constexpr int TOUCH_SLOP = 4;
-  word = nullptr;
-  terminatorOffset = UINT32_MAX;
-
+ReaderText DictionaryDefinitionActivity::textForLookup(const int x, const int y) {
   const BodyArea body = bodyArea();
-  const int fontId = SETTINGS.getReaderFontId();
-  const int lineHeight = renderer.getLineHeight(fontId);
-
   if (!pages.empty()) {
-    const int ascender = renderer.getFontAscenderSize(fontId);
-    for (const auto& element : pages[currentPage]->elements) {
-      if (element->getTag() != TAG_PageLine) continue;
-      const auto* line = static_cast<const PageLine*>(element.get());
-      const auto& block = line->getBlock();
-      if (!block || !block->valid()) continue;
-
-      const int wordY = body.y + line->yPos + block->getRubyShift(ascender);
-      if (y < wordY - TOUCH_SLOP || y >= wordY + lineHeight + TOUCH_SLOP) continue;
-      for (uint16_t i = 0; i < block->wordCount(); i++) {
-        const int wordX = body.x + line->xPos + block->wordXpos(i);
-        const int wordWidth = block->renderedWordAdvance(renderer, fontId, i);
-        if (x >= wordX - TOUCH_SLOP && x < wordX + wordWidth + TOUCH_SLOP) {
-          word = block->wordText(i);
-          return true;
-        }
-      }
-    }
-    return false;
+    return {.borrowed = pages[currentPage].get(), .left = body.x, .top = body.y};
   }
 
+  // Plain definitions have line spans instead of a Page. Return a view
+  // into the suspended definition without modifying its text.
+  if (x < 0 || y < 0) return {};
+  constexpr int TOUCH_SLOP = 4;
+  const int fontId = SETTINGS.getReaderFontId();
+  const int lineHeight = renderer.getLineHeight(fontId);
   const int firstLine = currentPage * linesPerPage;
   const int lastLine = std::min(firstLine + linesPerPage, static_cast<int>(lines.size()));
   for (int lineIndex = firstLine; lineIndex < lastLine; lineIndex++) {
@@ -348,38 +322,12 @@ bool DictionaryDefinitionActivity::findWordAt(const int x, const int y, const ch
       const int wordX = body.x + measureSpan(fontId, definition.c_str() + line.start, tokenStart - line.start);
       const int wordWidth = measureSpan(fontId, definition.c_str() + tokenStart, cursor - tokenStart);
       if (x >= wordX - TOUCH_SLOP && x < wordX + wordWidth + TOUCH_SLOP) {
-        word = definition.c_str() + tokenStart;
-        terminatorOffset = cursor;
-        return true;
+        return {.word = std::string_view(definition).substr(tokenStart, cursor - tokenStart)};
       }
     }
-    return false;
+    return {};
   }
-  return false;
-}
-
-bool DictionaryDefinitionActivity::openLookupAt(const int x, const int y) {
-  const char* word = nullptr;
-  uint32_t terminatorOffset = UINT32_MAX;
-  if (!findWordAt(x, y, word, terminatorOffset)) return false;
-
-  char savedTerminator = '\0';
-  if (terminatorOffset < definition.size()) {
-    savedTerminator = definition[terminatorOffset];
-    definition[terminatorOffset] = '\0';
-  }
-
-  auto lookupActivity = makeUniqueNoThrow<DictionaryWordSelectActivity>(renderer, mappedInput, word);
-  if (!lookupActivity) {
-    if (terminatorOffset < definition.size()) definition[terminatorOffset] = savedTerminator;
-    LOG_ERR("DICT", "OOM: nested dictionary lookup activity");
-    return true;
-  }
-
-  startActivityForResult(std::move(lookupActivity), [this, terminatorOffset, savedTerminator](const ActivityResult&) {
-    if (terminatorOffset < definition.size()) definition[terminatorOffset] = savedTerminator;
-  });
-  return true;
+  return {};
 }
 
 int DictionaryDefinitionActivity::measureSpan(const int fontId, const char* text, size_t len) const {
@@ -529,7 +477,7 @@ void DictionaryDefinitionActivity::drawBody(const int fontId, const int x, const
   }
 }
 
-void DictionaryDefinitionActivity::renderBook() {
+void DictionaryDefinitionActivity::render(RenderLock&&) {
   renderer.clearScreen();
 
   const auto& metrics = UITheme::getInstance().getMetrics();

@@ -58,6 +58,7 @@ HTML dictionaries that declare `sametypesequence=h` use the EPUB text-layout eng
 
 - With swipe page turns enabled, swipe to turn definition pages. Use the front **Left/Right** buttons to cycle results when there are several matches.
 - With button page turns, use the page buttons to read the definition. On a touch device, swipe horizontally to cycle results.
+- Hold a word in a definition to look it up. In a formatted definition, drag before lifting to select a phrase. In plain text, the lookup uses the single word you held.
 - Press **Back** or swipe right from the left edge to close the definition.
 
 ## Read a full Wikipedia article

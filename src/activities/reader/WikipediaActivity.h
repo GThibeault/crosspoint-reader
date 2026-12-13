@@ -5,30 +5,31 @@
 #include <atomic>
 #include <string>
 
-#include "activities/Activity.h"
+#include "PagedReaderActivity.h"
 #include "components/themes/BaseTheme.h"
 #include "util/HtmlArticlePages.h"
 
-class WikipediaActivity final : public Activity {
+class WikipediaActivity final : public PagedReaderActivity {
  public:
   WikipediaActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const char* headword)
-      : Activity("Wikipedia", renderer, mappedInput), title(headword) {}
+      : PagedReaderActivity("Wikipedia", renderer, mappedInput), title(headword) {}
 
   void onEnter() override;
-  void loop() override;
   void onExit() override;
   void render(RenderLock&&) override;
-  bool isReaderActivity() const override { return true; }
   bool preventAutoSleep() override { return state == State::Downloading; }
-  bool handleHomeGesture() override;
-  bool handleForcedRefresh() override;
 
  private:
   enum class State { Connecting, Downloading, Reading, Error };
   void connected(bool success);
   bool download(StrId& error);
   void returnToBook();
-  void openLookup(int touchX, int touchY);
+  void onBackButton() override { returnToBook(); }
+  bool updateReaderState() override;
+  bool onReaderConfirm() override { return openDictionaryWordSelect(); }
+  ReaderText textForLookup(int x, int y) override;
+  bool pageTurn(bool forward) override { return skipPages(forward ? 1 : -1); }
+  bool skipPages(int amount) override;
   void showMessage(const char* message);
   void renderPage();
 
@@ -41,6 +42,5 @@ class WikipediaActivity final : public Activity {
   bool goHome = false;
   bool returningToBook = false;
   int currentPage = 0;
-  int pagesUntilFullRefresh = 0;
   Rect pageBounds;
 };

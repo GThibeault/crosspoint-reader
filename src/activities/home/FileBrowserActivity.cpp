@@ -1,27 +1,20 @@
 #include "FileBrowserActivity.h"
 
-#include <FsHelpers.h>
 #include <GfxRenderer.h>
-#include <HalStorage.h>
 #include <I18n.h>
 #include <Memory.h>
 #include <Utf8.h>
 
-#include <algorithm>
-
-#include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 #include "fontIds.h"
-#include "util/BookCacheUtils.h"
 
 namespace fui = freeink::ui;
 
 namespace {
-constexpr unsigned long GO_HOME_MS = 1000;
-constexpr size_t NAME_BUFFER_SIZE = 500;
+constexpr unsigned long DELETE_HOLD_MS = 1000;
 }  // namespace
 
 std::string getFileName(std::string filename);
@@ -30,61 +23,11 @@ std::string getFileExtension(const std::string& filename);
 FileBrowserActivity::FileBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                          std::string initialPath, const Mode mode)
     : UiListActivity("FileBrowser", renderer, mappedInput, /*wantsTouchLongPress=*/true),
-      mode(mode),
-      basepath(initialPath.empty() ? "/" : std::move(initialPath)) {}
+      folder(std::move(initialPath), mode) {}
 
-void FileBrowserActivity::loadFiles() {
-  files.clear();
-
-  auto root = Storage.open(basepath.c_str());
-  if (!root || !root.isDirectory()) {
-    rebuildRowItems();  // files is empty; also drops any now-stale cached rows
-    return;
-  }
-
-  root.rewindDirectory();
-
-  if (!fileNameBuffer) {
-    LOG_ERR("FileBrowser", "fileNameBuffer not allocated");
-    root.close();
-    rebuildRowItems();
-    return;
-  }
-
-  for (auto file = root.openNextFile(); file; file = root.openNextFile()) {
-    file.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
-    const bool isDirectory = file.isDirectory();
-    if ((!SETTINGS.showHiddenFiles && fileNameBuffer[0] == '.') ||
-        strcmp(fileNameBuffer.get(), "System Volume Information") == 0) {
-      continue;
-    }
-
-    if (isDirectory) {
-      files.emplace_back(std::string(fileNameBuffer.get()) + "/");
-    } else {
-      std::string_view filename{fileNameBuffer.get()};
-      if (mode == Mode::PickFirmware) {
-        // Firmware picker: only show .bin files.
-        if (FsHelpers::checkFileExtension(filename, ".bin")) {
-          files.emplace_back(filename);
-        }
-      } else if (FsHelpers::hasEpubExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
-                 FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename) ||
-                 FsHelpers::hasBmpExtension(filename) || FsHelpers::hasPngExtension(filename)) {
-        files.emplace_back(filename);
-      }
-    }
-  }
-  root.close();
-  FsHelpers::sortFileList(files);
-  rebuildRowItems();
-}
-
-// Derives rowNames/rowExtensions/rowItems from `files`. Called whenever
-// `files` changes (end of loadFiles()) so buildScreen() can reuse the cached
-// rows on every repaint instead of re-deriving a name/extension string (and a
-// ListItem) per file each time it's called.
 void FileBrowserActivity::rebuildRowItems() {
+  const auto& files = folder.entries();
+  const auto& basepath = folder.path();
   rowsUseFileIcons = UITheme::getInstance().getTheme().showsFileIcons();
   rowNames.resize(files.size());
   rowExtensions.resize(files.size());
@@ -123,119 +66,18 @@ void FileBrowserActivity::rebuildRowItems() {
 
 void FileBrowserActivity::onEnter() {
   UiListActivity::onEnter();
-
-  fileNameBuffer = makeUniqueNoThrow<char[]>(NAME_BUFFER_SIZE);
-  if (!fileNameBuffer) {
-    LOG_ERR("FileBrowser", "malloc failed for name buffer");
-    return;
-  }
-
-  auto root = Storage.open(basepath.c_str());
-  if (!root) {
-    basepath = "/";
-    loadFiles();
-  } else if (!root.isDirectory()) {
-    const std::string oldPath = basepath;
-    basepath = FsHelpers::extractFolderPath(basepath);
-    loadFiles();
-
-    const auto pos = oldPath.find_last_of('/');
-    const std::string fileName = oldPath.substr(pos + 1);
-    // The first screen build pulls the viewport to it (ListNav follow-on-build).
-    nav.selected = static_cast<int>(findEntry(fileName));
-  } else {
-    loadFiles();
-  }
+  // Only picking a file replaces the default cancellation result.
+  if (folder.mode == Mode::PickFirmware) result.isCancelled = true;
+  RenderLock lock(*this);
+  showList(folder.openInitial());
 }
 
 void FileBrowserActivity::onExit() {
-  Activity::onExit();
-  files.clear();
+  UiListActivity::onExit();
+  folder.clear();
   rowNames.clear();
   rowExtensions.clear();
   rowItems.clear();
-  fileNameBuffer.reset();
-}
-
-// To avoid traversing directories twice (once for cache clearing, once for deletion),
-// we do both in one pass here, instead of using Storage.removeDir
-bool FileBrowserActivity::removeDirFile(const std::string& fullPath) {
-  auto file = Storage.open(fullPath.c_str());
-  if (!file) {
-    LOG_ERR("FileBrowser", "Failed to open for metadata clearing: %s", fullPath.c_str());
-    return false;
-  }
-
-  if (!file.isDirectory()) {
-    file.close();
-    clearBookCache(fullPath);
-    return Storage.remove(fullPath.c_str());
-  }
-  file.close();
-
-  if (!fileNameBuffer) {
-    LOG_ERR("FileBrowser", "fileNameBuffer not allocated");
-    return false;
-  }
-
-  // Stack of (dirPath, postOrder): postOrder=true means rmdir this path after children are processed.
-  std::vector<std::pair<std::string, bool>> stack;
-  stack.reserve(16);
-  stack.push_back({fullPath, false});
-
-  while (!stack.empty()) {
-    auto [currentPath, postOrder] = std::move(stack.back());
-    stack.pop_back();
-
-    if (postOrder) {
-      if (!Storage.rmdir(currentPath.c_str())) {
-        LOG_ERR("FileBrowser", "Failed to rmdir: %s", currentPath.c_str());
-        return false;
-      }
-      continue;
-    }
-
-    auto dir = Storage.open(currentPath.c_str());
-    if (!dir) {
-      LOG_ERR("FileBrowser", "Failed to open dir: %s", currentPath.c_str());
-      return false;
-    }
-    if (!dir.isDirectory()) {
-      LOG_ERR("FileBrowser", "Not a directory: %s", currentPath.c_str());
-      return false;
-    }
-
-    // Push this dir for post-order rmdir (after all children are processed).
-    stack.push_back({currentPath, true});
-
-    dir.rewindDirectory();
-    for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
-      entry.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
-      if (strcmp(fileNameBuffer.get(), ".") == 0 || strcmp(fileNameBuffer.get(), "..") == 0) {
-        continue;
-      }
-      std::string entryPath = currentPath;
-      if (entryPath.back() != '/') {
-        entryPath += "/";
-      }
-      entryPath += fileNameBuffer.get();
-
-      const bool isDir = entry.isDirectory();
-      entry.close();
-
-      if (isDir) {
-        stack.push_back({std::move(entryPath), false});
-      } else {
-        clearBookCache(entryPath);
-        if (!Storage.remove(entryPath.c_str())) {
-          LOG_ERR("FileBrowser", "Failed to remove file: %s", entryPath.c_str());
-          return false;
-        }
-      }
-    }
-  }
-
-  return true;
 }
 
 void FileBrowserActivity::activateIndex(const int index) {
@@ -255,6 +97,7 @@ void FileBrowserActivity::onRowLongPress(const int index) {
 }
 
 void FileBrowserActivity::activateSelected(const bool forceDelete) {
+  const auto& files = folder.entries();
   if (files.empty()) return;
   // A touch activation can carry a row index captured before a delete/reload
   // shrank the list; the next render re-registers the rows.
@@ -264,32 +107,29 @@ void FileBrowserActivity::activateSelected(const bool forceDelete) {
   bool isDirectory = (entry.back() == '/');
 
   // Firmware picker: select file -> return path; navigate into directories normally.
-  if (mode == Mode::PickFirmware && !isDirectory) {
-    std::string cleanBasePath = basepath;
-    if (cleanBasePath.back() != '/') cleanBasePath += "/";
-    ActivityResult res{FilePathResult{cleanBasePath + entry}};
+  if (folder.mode == Mode::PickFirmware && !isDirectory) {
+    ActivityResult res{FilePathResult{folder.fullPath(entry)}};
     res.isCancelled = false;
     setResult(std::move(res));
     finish();
     return;
   }
 
-  if (mode == Mode::Books && (forceDelete || mappedInput.getHeldTime() >= GO_HOME_MS)) {
+  if (folder.mode == Mode::Books && (forceDelete || mappedInput.getHeldTime() >= DELETE_HOLD_MS)) {
     // --- LONG PRESS ACTION: DELETE FILE OR DIRECTORY ---
-    std::string cleanBasePath = basepath;
-    if (cleanBasePath.back() != '/') cleanBasePath += "/";
-    const std::string fullPath = cleanBasePath + entry;
+    const std::string fullPath = folder.fullPath(entry);
 
     auto handler = [this, fullPath](const ActivityResult& res) {
       if (!res.isCancelled) {
         LOG_DBG("FileBrowser", "Attempting to delete: %s", fullPath.c_str());
-        if (removeDirFile(fullPath)) {
+        if (folder.removeDirFile(fullPath)) {
           LOG_DBG("FileBrowser", "Deleted successfully");
           {
             // buildScreen() reads the row caches on the render task; see loop().
             RenderLock lock(*this);
-            loadFiles();
-            if (files.empty()) {
+            folder.reload();
+            rebuildRowItems();
+            if (folder.entries().empty()) {
               nav.selected = 0;
             } else if (nav.selected >= listCount()) {
               // Move selection to the new "last" item
@@ -310,96 +150,23 @@ void FileBrowserActivity::activateSelected(const bool forceDelete) {
     std::string heading = tr(STR_DELETE) + std::string("? ");
 
     // Compose the display copy; `entry` stays raw for the delete path itself.
-    startActivityForResult(
-        std::make_unique<ConfirmationActivity>(renderer, mappedInput, heading, utf8ComposeNfc(entry)), handler);
+    auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, heading, utf8ComposeNfc(entry));
+    if (!confirmation) {
+      LOG_ERR("FileBrowser", "OOM: delete confirmation");
+      return;
+    }
+    startActivityForResult(std::move(confirmation), std::move(handler));
     return;
-  } else {
-    // --- SHORT PRESS ACTION: OPEN/NAVIGATE ---
-    // buildScreen() runs on the render task and reads basepath plus the
-    // ListItem label/value pointers into rowNames/rowExtensions that
-    // rebuildRowItems() frees; mutate only under the render lock.
+  }
+
+  if (isDirectory) {
+    // The renderer holds pointers into the row cache until the next build.
     RenderLock lock(*this);
-    if (basepath.back() != '/') basepath += "/";
-
-    if (isDirectory) {
-      basepath += entry.substr(0, entry.length() - 1);
-      loadFiles();
-      nav.selected = 0;
-      nav.top = 0;
-      lock.unlock();
-      requestUpdate();
-    } else {
-      const std::string fullPath = basepath + entry;
-      lock.unlock();  // onSelectBook launches an activity; don't hold the lock across it
-      onSelectBook(fullPath);
-    }
+    folder.openChild(entry);
+    showList();
+  } else {
+    onSelectBook(folder.fullPath(entry));
   }
-  return;
-}
-
-bool FileBrowserActivity::handleCustomInput() {
-  // Long press BACK (1s+) goes to root folder (Books mode only).
-  // In firmware-pick mode we keep navigation simple: short Back = up dir / cancel.
-  if (mode == Mode::Books && mappedInput.wasReleased(MappedInputManager::Button::Back) &&
-      mappedInput.getHeldTime() >= GO_HOME_MS && basepath != "/") {
-    {
-      // buildScreen() runs on the render task and reads basepath plus the
-      // row caches rebuildRowItems() frees; mutate only under the render lock.
-      RenderLock lock(*this);
-      basepath = "/";
-      loadFiles();
-      nav.selected = 0;
-      nav.top = 0;
-    }
-    requestUpdate();
-    return true;
-  }
-
-  return false;
-}
-
-bool FileBrowserActivity::handleButtons() {
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    activateSelected();
-    return true;
-  }
-
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    // Short press: go up one directory, or go home if at root
-    if (mappedInput.getHeldTime() < GO_HOME_MS) {
-      if (basepath != "/") {
-        const std::string oldPath = basepath;
-
-        {
-          // buildScreen() runs on the render task and reads basepath plus the
-          // row caches rebuildRowItems() frees; mutate only under the render lock.
-          RenderLock lock(*this);
-          basepath.replace(basepath.find_last_of('/'), std::string::npos, "");
-          if (basepath.empty()) basepath = "/";
-          loadFiles();
-
-          const auto pos = oldPath.find_last_of('/');
-          const std::string dirName = oldPath.substr(pos + 1) + "/";
-          nav.selected = static_cast<int>(findEntry(dirName));
-          nav.top = 0;
-          nav.follow(listCount());
-        }
-
-        requestUpdate();
-      } else if (mode == Mode::PickFirmware) {
-        // Firmware picker at root: cancel back to caller instead of going home.
-        ActivityResult res;
-        res.isCancelled = true;
-        setResult(std::move(res));
-        finish();
-      } else {
-        onGoHome();
-      }
-    }
-    return true;
-  }
-
-  return false;
 }
 
 std::string getFileName(std::string filename) {
@@ -443,7 +210,7 @@ void FileBrowserActivity::buildScreen(UiScreen& screen) {
     const int pathY =
         band.y + metrics.verticalSpacing / 2 + (band.height - metrics.verticalSpacing / 2 - pathLineHeight) / 2;
     const int pathMaxWidth = band.width - metrics.contentSidePadding * 2;
-    const char* pathStr = basepath.c_str();
+    const char* pathStr = folder.path().c_str();
     const char* pathDisplay = pathStr;
     char leftTruncBuf[256];
     if (renderer.getTextWidth(SMALL_FONT_ID, pathStr) > pathMaxWidth) {
@@ -463,16 +230,13 @@ void FileBrowserActivity::buildScreen(UiScreen& screen) {
     renderer.drawText(SMALL_FONT_ID, band.x + metrics.contentSidePadding, pathY, pathDisplay);
   }
 
-  if (files.empty()) {
-    screen.centeredText(mode == Mode::PickFirmware ? tr(STR_NO_BIN_FILES) : tr(STR_NO_FILES_FOUND),
+  if (folder.entries().empty()) {
+    screen.centeredText(folder.mode == Mode::PickFirmware ? tr(STR_NO_BIN_FILES) : tr(STR_NO_FILES_FOUND),
                         screen.theme().bodyText);
     return;
   }
 
-  // rowNames/rowExtensions/rowItems are built once per loadFiles() call (see
-  // rebuildRowItems()) and reused here. getFileName()'s folder-bracket format
-  // depends on the theme, so a theme change picked up while this activity was
-  // paused underneath another screen invalidates the cache before it's read.
+  // Folder labels depend on the icon setting. The theme can change while a picker is open.
   if (rowsUseFileIcons != UITheme::getInstance().getTheme().showsFileIcons()) {
     rebuildRowItems();
   }
@@ -508,8 +272,9 @@ void FileBrowserActivity::drawChrome() {
   const auto pageWidth = renderer.getScreenWidth();
   const auto& metrics = UITheme::getInstance().getMetrics();
 
+  const auto& basepath = folder.path();
   std::string folderName =
-      (mode == Mode::PickFirmware)
+      (folder.mode == Mode::PickFirmware)
           ? std::string(tr(STR_SELECT_FIRMWARE_FILE))
           : ((basepath == "/") ? std::string(tr(STR_SD_CARD)) : basepath.substr(basepath.rfind('/') + 1));
   // Header via GUI.drawHeader (already FreeInkUI-themed) for the battery
@@ -518,18 +283,15 @@ void FileBrowserActivity::drawChrome() {
 }
 
 void FileBrowserActivity::drawFooter() {
-  const char* backLabel = (basepath == "/") ? (mode == Mode::PickFirmware ? tr(STR_BACK) : tr(STR_HOME)) : tr(STR_BACK);
+  const auto& files = folder.entries();
+  const char* backLabel =
+      (folder.path() == "/") ? (folder.mode == Mode::PickFirmware ? tr(STR_BACK) : tr(STR_HOME)) : tr(STR_BACK);
   // In PickFirmware mode, Confirm on a .bin returns the path to the caller (not "open"); show
   // STR_SELECT instead. Directories in the same picker still descend, so keep STR_OPEN there.
-  const bool selectingFirmwareFile = mode == Mode::PickFirmware && !files.empty() && nav.selected >= 0 &&
+  const bool selectingFirmwareFile = folder.mode == Mode::PickFirmware && !files.empty() && nav.selected >= 0 &&
                                      nav.selected < listCount() && files[nav.selected].back() != '/';
   const char* confirmLabel = files.empty() ? "" : (selectingFirmwareFile ? tr(STR_SELECT) : tr(STR_OPEN));
   const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, files.empty() ? "" : tr(STR_DIR_UP),
                                             files.empty() ? "" : tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-}
-
-size_t FileBrowserActivity::findEntry(const std::string& name) const {
-  const auto entry = std::find(files.begin(), files.end(), name);
-  return entry != files.end() ? static_cast<size_t>(entry - files.begin()) : 0;
 }

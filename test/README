@@ -13,3 +13,11 @@ Run a single suite directly:
 
 Google Test is fetched via CMake FetchContent on first configure; the pinned
 version lives in test/CMakeLists.txt.
+
+To check folder navigation and nested dictionary and Wikipedia lookups with
+the X4 Pro simulator, run the following from the firmware directory.
+
+  python3 test/simulator/reader_controls.py .pio/build/simulator_x4_pro/program
+
+The checks use temporary SD cards, scripted inputs and a local article fixture.
+Build the simulator with debug logging enabled so the checks can read screen transitions.

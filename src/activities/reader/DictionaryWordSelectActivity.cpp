@@ -46,7 +46,7 @@ void indexBuildYield(void*) { vTaskDelay(1); }
 
 void DictionaryWordSelectActivity::onEnter() {
   Activity::onEnter();
-  if (directWord) {
+  if (!source.word.empty()) {
     performLookup();
     return;
   }
@@ -94,7 +94,7 @@ void DictionaryWordSelectActivity::extractWords() {
   pageText.reserve(2048);
   uint8_t styleMask = 0;
 
-  for (const auto& element : page->elements) {
+  for (const auto& element : source.page()->elements) {
     if (element->getTag() != TAG_PageLine) continue;
     const auto* line = static_cast<const PageLine*>(element.get());
     const auto& block = line->getBlock();
@@ -108,8 +108,8 @@ void DictionaryWordSelectActivity::extractWords() {
       if (*text == '\0') continue;
 
       WordBox box;
-      box.x = static_cast<int16_t>(line->xPos + block->wordXpos(i) + marginLeft);
-      box.y = static_cast<int16_t>(line->yPos + marginTop + rubyShift);
+      box.x = static_cast<int16_t>(line->xPos + block->wordXpos(i) + source.left);
+      box.y = static_cast<int16_t>(line->yPos + source.top + rubyShift);
       box.style = block->wordStyle(i);
       box.width = 0;  // measured below, once the advance table is ready
       box.row = rowCount;
@@ -225,8 +225,16 @@ bool DictionaryWordSelectActivity::buildPhrase(char* phrase, const size_t capaci
 void DictionaryWordSelectActivity::performLookup() {
   char phrase[MAX_PHRASE_BYTES];
   bool hasLineHyphen = false;
-  const char* lookupWord = directWord;
-  if (!lookupWord) {
+  const char* lookupWord = phrase;
+  if (!source.word.empty()) {
+    if (source.word.size() >= sizeof(phrase)) {
+      LOG_ERR("DICT", "Plain-text selection too long");
+      finish();
+      return;
+    }
+    memcpy(phrase, source.word.data(), source.word.size());
+    phrase[source.word.size()] = '\0';
+  } else {
     if (selected < 0 || selected >= static_cast<int>(words.size())) return;
     lookupWord = words[selected].text;
     if (touchAnchor >= 0 && touchAnchor != selected) {
@@ -279,7 +287,7 @@ void DictionaryWordSelectActivity::performLookup() {
   if (result == Dictionary::LookupResult::Found) {
     if (isDirectLookup()) {
       RenderLock lock(*this);
-      page.reset();
+      source = {};
       std::vector<WordBox>().swap(words);
     }
     std::string definition;
@@ -468,6 +476,7 @@ void DictionaryWordSelectActivity::drawHints() const {
 }
 
 void DictionaryWordSelectActivity::render(RenderLock&&) {
+  const Page* page = source.page();
   if (!page) {
     if (popup != Popup::None) {
       GUI.drawPopup(renderer, I18N.get(popupMsg));
@@ -501,9 +510,9 @@ void DictionaryWordSelectActivity::render(RenderLock&&) {
   // the in-RAM glyph cache during the real draw.
   auto* fcm = renderer.getFontCacheManager();
   auto scope = fcm->createPrewarmScope();
-  page->render(renderer, fontId, marginLeft, marginTop);
+  page->render(renderer, fontId, source.left, source.top);
   scope.endScanAndPrewarm();
-  page->render(renderer, fontId, marginLeft, marginTop);
+  page->render(renderer, fontId, source.left, source.top);
 
   if (hasRange) {
     snapshotIdx = -1;

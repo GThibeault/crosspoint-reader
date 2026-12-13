@@ -1,12 +1,12 @@
 #pragma once
 
-#include <Epub/Page.h>
 #include <I18n.h>
 
 #include <atomic>
 #include <memory>
 #include <vector>
 
+#include "ReaderText.h"
 #include "activities/Activity.h"
 #include "util/Dictionary.h"
 
@@ -14,33 +14,19 @@
 // across several words before looking up the range on release.
 class DictionaryWordSelectActivity final : public Activity {
  public:
-  explicit DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                        std::unique_ptr<Page> page, int marginLeft, int marginTop,
-                                        int initialTouchX = -1, int initialTouchY = -1)
+  explicit DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, ReaderText text,
+                                        int initialTouchX, int initialTouchY)
       : Activity("DictionaryWordSelect", renderer, mappedInput),
-        page(std::move(page)),
-        marginLeft(marginLeft),
-        marginTop(marginTop),
+        source(std::move(text)),
         initialTouchX(initialTouchX),
         initialTouchY(initialTouchY) {}
-
-  // Direct lookup from a stacked definition page. The word remains owned by
-  // that parent activity, which stays alive until this activity finishes.
-  explicit DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const char* directWord)
-      : Activity("DictionaryWordSelect", renderer, mappedInput),
-        marginLeft(0),
-        marginTop(0),
-        initialTouchX(-1),
-        initialTouchY(-1),
-        directWord(directWord) {}
 
   void onEnter() override;
   void loop() override;
   void render(RenderLock&&) override;
 
  private:
-  // Screen box of one text token. `text` points into the owned Page's
-  // TextBlock arena (NUL-terminated), valid for this activity's lifetime.
+  // The token points into the source page's TextBlock arena.
   struct WordBox {
     int16_t x;
     int16_t y;
@@ -61,16 +47,13 @@ class DictionaryWordSelectActivity final : public Activity {
   bool handleTouch();
   bool buildPhrase(char* phrase, size_t capacity, bool removeLineHyphens, bool& hasLineHyphen) const;
   void performLookup();
-  bool isDirectLookup() const { return directWord != nullptr || (initialTouchX >= 0 && initialTouchY >= 0); }
+  bool isDirectLookup() const { return initialTouchX >= 0 && initialTouchY >= 0; }
   bool drawHighlightWithSnapshot(int wordIndex);
   void drawHints() const;
 
-  std::unique_ptr<Page> page;
-  const int marginLeft;
-  const int marginTop;
+  ReaderText source;
   const int initialTouchX;
   const int initialTouchY;
-  const char* directWord = nullptr;
   int fontId = 0;
   int lineHeight = 0;
   int spaceWidth = 0;

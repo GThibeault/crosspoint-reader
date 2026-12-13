@@ -24,7 +24,6 @@
 #include "BookmarkEntry.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
-#include "DictionaryWordSelectActivity.h"
 #include "EpubReaderBookmarksActivity.h"
 #include "EpubReaderChapterSelectionActivity.h"
 #include "EpubReaderLinksActivity.h"
@@ -292,30 +291,15 @@ void EpubReaderActivity::showBuildPopup(GfxRenderer& renderer, int& pagesUntilFu
   buildPopupPending = false;
 }
 
-void EpubReaderActivity::openDictionaryWordSelect(const int initialTouchX, const int initialTouchY) {
+ReaderText EpubReaderActivity::textForLookup(int, int) {
+  if (!section || isAtEndOfBook()) return {};
   if (SETTINGS.dictionaryName[0] == '\0') {
     showDictionaryMessage = true;
     dictionaryMessageTime = millis();
     requestUpdate();
-    return;
+    return {};
   }
-  if (!section) return;
-  auto page = section->loadPage(section->currentPage);
-  if (!page) return;
-
-  int orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft;
-  renderer.getOrientedViewableTRBL(&orientedMarginTop, &orientedMarginRight, &orientedMarginBottom,
-                                   &orientedMarginLeft);
-  orientedMarginTop += SETTINGS.screenMargin;
-  orientedMarginLeft += SETTINGS.screenMargin;
-
-  auto wordSelectActivity = makeUniqueNoThrow<DictionaryWordSelectActivity>(
-      renderer, mappedInput, std::move(page), orientedMarginLeft, orientedMarginTop, initialTouchX, initialTouchY);
-  if (!wordSelectActivity) {
-    LOG_ERR("ERS", "OOM: dictionary word select activity");
-    return;
-  }
-  startActivityForResult(std::move(wordSelectActivity), [this](const ActivityResult&) { requestUpdate(); });
+  return {.owned = section->loadPage(section->currentPage), .left = currentPageLeft, .top = currentPageTop};
 }
 
 bool EpubReaderActivity::updateReaderState() {
@@ -410,7 +394,7 @@ bool EpubReaderActivity::updateReaderState() {
   }
 
   // The toolbar owns input while visible. Keeping this in the EPUB-specific
-  // state hook leaves all ordinary reader controls in ReaderActivity::loop().
+  // state hook leaves all ordinary reader controls in PagedReaderActivity::loop().
   if (overlay != Overlay::None) {
     if (usesToolbarMenu()) {
       lastPageTurnTime = millis();
@@ -428,15 +412,9 @@ bool EpubReaderActivity::updateReaderState() {
 
 bool EpubReaderActivity::performReaderAction(const ReaderAction action, const int x, const int y) {
   switch (action) {
-    case ReaderAction::LookupAtPoint:
-      if (isAtEndOfBook()) return false;
-      automaticPageTurnActive = false;
-      openDictionaryWordSelect(x, y);
-      return true;
     case ReaderAction::ActivateAtPoint: {
       if (!section || !epub || currentPageLinks.empty() || isAtEndOfBook()) return false;
-      const auto* link =
-          EpubReaderUtils::linkAtPoint(currentPageLinks, x, y, currentPageLinkMarginLeft, currentPageLinkMarginTop);
+      const auto* link = EpubReaderUtils::linkAtPoint(currentPageLinks, x, y, currentPageLeft, currentPageTop);
       if (!link) return false;
       automaticPageTurnActive = false;
       navigateToHref(link->href, true);
@@ -452,9 +430,6 @@ bool EpubReaderActivity::performReaderAction(const ReaderAction action, const in
       return true;
     case ReaderAction::Sync:
       launchKOReaderSync();
-      return true;
-    case ReaderAction::OpenDictionary:
-      if (!showDictionaryMessage) openDictionaryWordSelect();
       return true;
     case ReaderAction::OpenMenu:
       if (usesToolbarMenu() && section) {
@@ -1251,8 +1226,8 @@ void EpubReaderActivity::renderBook() {
 
     currentPageVisibleOffset = p->visibleTextOffset;
     currentPageLinks = std::move(p->links);
-    currentPageLinkMarginLeft = orientedMarginLeft;
-    currentPageLinkMarginTop = orientedMarginTop;
+    currentPageLeft = orientedMarginLeft;
+    currentPageTop = orientedMarginTop;
 
     // The overlay and non-tiled grayscale renderer share the renderer's single
     // stored-BW slot. Release the old page snapshot before renderContents()

@@ -21,8 +21,6 @@ class ClearCacheActivity final : public Activity {
 
   State state = WARNING;
 
-  void goBack() { finish(); }
-
   int clearedCount = 0;
   int failedCount = 0;
   OptionPopup confirmPopup;

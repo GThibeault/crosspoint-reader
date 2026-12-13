@@ -10,6 +10,14 @@ void Activity::requestUpdate(bool immediate) { activityManager.requestUpdate(imm
 
 void Activity::requestUpdateAndWait() { activityManager.requestUpdateAndWait(); }
 
+void Activity::goBack() {
+  if (!mappedInput.wasBackGesture() && mappedInput.getHeldTime() >= BACK_HOLD_MS) {
+    onLongBackButton();
+  } else if (!navigateBackWithinContent()) {
+    onBackButton();
+  }
+}
+
 void Activity::onGoHome(HomeMenuItem item) { activityManager.goHome(item); }
 
 void Activity::onSelectBook(const std::string& path) { activityManager.goToReader(path); }

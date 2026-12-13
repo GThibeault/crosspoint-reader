@@ -8,18 +8,18 @@
 #include <string>
 #include <vector>
 
-#include "ReaderActivity.h"
+#include "PagedReaderActivity.h"
 #include "util/Dictionary.h"
 
 // Paged viewer for one dictionary definition. HTML definitions are laid out
 // through the EPUB chapter parser into styled Pages; anything else (plain
 // text, or HTML too damaged to parse) is word-wrapped once on entry and each
 // page renders spans of the original string, so no per-line copies are held.
-class DictionaryDefinitionActivity final : public ReaderActivity {
+class DictionaryDefinitionActivity final : public PagedReaderActivity {
  public:
   explicit DictionaryDefinitionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, Dictionary& dict,
                                         Dictionary::Matches&& matches, std::string&& definition, bool htmlDefinition)
-      : ReaderActivity("DictionaryDefinition", renderer, mappedInput, "", false, true),
+      : PagedReaderActivity("DictionaryDefinition", renderer, mappedInput),
         dict(dict),
         matches(std::move(matches)),
         definition(std::move(definition)),
@@ -52,21 +52,17 @@ class DictionaryDefinitionActivity final : public ReaderActivity {
   void openMatch(int index);
   void prepareDefinition();
   void showError(StrId message);
-  bool findWordAt(int x, int y, const char*& word, uint32_t& terminatorOffset) const;
-  bool openLookupAt(int x, int y);
+  ReaderText textForLookup(int x, int y) override;
   bool layoutHtmlPages();
   void wrapText();
   int measureSpan(int fontId, const char* text, size_t len) const;
   void drawBody(int fontId, int x, int startY) const;
-  bool loadBook() override { return true; }
-  std::string getBookTitle() const override { return matches[currentMatch].headword.get(); }
   bool pageTurn(bool isForward) override;
   bool skipPages(int amount) override;
-  bool isAtEndOfBook() const override { return false; }
   bool updateReaderState() override;
   bool frontButtonsTurnPages() const override;
-  bool performReaderAction(ReaderAction action, int x, int y) override;
-  void renderBook() override;
+  bool onReaderConfirm() override;
+  void render(RenderLock&&) override;
 
   Dictionary& dict;
   const Dictionary::Matches matches;

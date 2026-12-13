@@ -24,6 +24,14 @@ class Activity {
   ActivityResultHandler resultHandler;
   ActivityResult result;
 
+  // Let the content restore its parent (e.g. a folder or link) before
+  // leaving the screen. A root activity with no parent falls back to Home.
+  static constexpr unsigned long BACK_HOLD_MS = 1000;
+  void goBack();
+  virtual bool navigateBackWithinContent() { return false; }
+  virtual void onBackButton() { finish(); }
+  virtual void onLongBackButton() { onBackButton(); }
+
  public:
   explicit Activity(std::string name, GfxRenderer& renderer, MappedInputManager& mappedInput)
       : name(std::move(name)), renderer(renderer), mappedInput(mappedInput) {}

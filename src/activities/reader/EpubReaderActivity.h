@@ -84,8 +84,8 @@ class EpubReaderActivity final : public ReaderActivity {
 
   // Internal EPUB link support
   std::vector<PageLink> currentPageLinks;
-  int currentPageLinkMarginLeft = 0;
-  int currentPageLinkMarginTop = 0;
+  int currentPageLeft = 0;
+  int currentPageTop = 0;
   struct SavedPosition {
     int spineIndex;
     int pageNumber;
@@ -150,7 +150,7 @@ class EpubReaderActivity final : public ReaderActivity {
   std::string moreRowName(int row) const;
   std::string moreRowValue(int row) const;
   void activateMoreRow(int row);
-  void openDictionaryWordSelect(int initialTouchX = -1, int initialTouchY = -1);
+  ReaderText textForLookup(int x, int y) override;
   bool launchKOReaderSync();
   void toggleAutoPageTurn(uint8_t selectedPageTurnOption);
   void loadCachedBookmarks();
@@ -180,7 +180,6 @@ class EpubReaderActivity final : public ReaderActivity {
   bool updateReaderState() override;
   bool performReaderAction(ReaderAction action, int x, int y) override;
   bool navigateBackWithinContent() override;
-  bool tracksLookupDrag() const override { return true; }
   bool canTurnReaderPage() const override { return section != nullptr; }
   int longPressSkipAmount() const override { return 1; }
   bool applyReaderOrientation(uint8_t orientation) override;

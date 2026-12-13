@@ -1,6 +1,7 @@
 #pragma once
 
 #include "activities/Activity.h"
+#include "activities/ListHierarchy.h"
 #include "components/UiAppHost.h"
 #include "util/ButtonNavigator.h"
 
@@ -31,6 +32,9 @@ class UiListActivity : public Activity, protected UiAppHost {
   // --- subclass contract -----------------------------------------------------
   // Current number of list rows (re-read every loop pass; may change).
   virtual int listCount() const = 0;
+  // Nested lists expose their provider and rebuild any cached rows on a level change.
+  virtual ListHierarchy* listHierarchy() { return nullptr; }
+  virtual void onListContentChanged() {}
   // Build the screen: content margin, items, ListProps (call syncListViewport
   // right before screen.list). Runs on the render task via the base trampoline.
   virtual void buildScreen(UiScreen& screen) = 0;
@@ -57,7 +61,6 @@ class UiListActivity : public Activity, protected UiAppHost {
   // Back/Confirm handling; override wholesale for press/release or hold
   // variants. Return true when a button consumed the pass.
   virtual bool handleButtons();
-  virtual void onBackButton() { finish(); }
   // Header band, drawn before the app renders. Default paints GUI.drawHeader
   // with headerTitle(); override either for custom chrome.
   virtual const char* headerTitle() const { return nullptr; }
@@ -75,6 +78,8 @@ class UiListActivity : public Activity, protected UiAppHost {
   void syncListViewport(UiScreen& screen, freeink::ui::ListProps& props, bool hasSubtitle = false);
   // Move the selection to index and pull the viewport to it.
   void moveSelectionTo(int index);
+  // Call under the render lock after switching lists.
+  void showList(int selection = 0);
 
   // --- shared state ----------------------------------------------------------
   // Selection + viewport (selected/top/visibleRows/followOnBuild). Access via
@@ -83,6 +88,8 @@ class UiListActivity : public Activity, protected UiAppHost {
   ButtonNavigator buttonNavigator;
 
  private:
+  bool navigateBackWithinContent() override;
+  void onLongBackButton() override;
   static void screenTrampoline(UiScreen& screen, void* user);
   static void rowActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   // Named apart from UiAppHost::routeTouch so the host overload stays visible

@@ -13,7 +13,6 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
-#include "DictionaryWordSelectActivity.h"
 #include "ReaderUtils.h"
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
@@ -31,7 +30,7 @@ constexpr unsigned long PROGRESS_INTERVAL_MS = 2000;
 }  // namespace
 
 void WikipediaActivity::onEnter() {
-  Activity::onEnter();
+  PagedReaderActivity::onEnter();
   if (auto* fonts = renderer.getFontCacheManager()) fonts->releaseSdFontCaches();
   if (WiFi.status() == WL_CONNECTED) {
     connected(true);
@@ -116,7 +115,7 @@ bool WikipediaActivity::download(StrId& error) {
       lastInput = now;
       mappedInput.update();
       goHome = mappedInput.wasHomeGesture();
-      cancelled = goHome || mappedInput.wasBackGesture() || mappedInput.wasReleased(MappedInputManager::Button::Back);
+      cancelled = goHome || mappedInput.wasReleased(MappedInputManager::Button::Back);
       if (cancelled) return false;
       vTaskDelay(1);
     }
@@ -148,7 +147,7 @@ void WikipediaActivity::returnToBook() {
 }
 
 void WikipediaActivity::onExit() {
-  Activity::onExit();
+  PagedReaderActivity::onExit();
   article.clear();
   if (auto* fonts = renderer.getFontCacheManager()) fonts->releaseSdFontCaches();
   if (WiFi.getMode() != WIFI_MODE_NULL) WiFi.mode(WIFI_OFF);
@@ -156,78 +155,37 @@ void WikipediaActivity::onExit() {
   if (returningToBook) silentRestartToReader();
 }
 
-bool WikipediaActivity::handleHomeGesture() {
-  if (SETTINGS.shortHomePress != CrossPointSettings::SHORT_HOME_PRESS::HOME_BACK) return false;
-  returnToBook();
-  return true;
-}
-
-bool WikipediaActivity::handleForcedRefresh() {
-  RenderLock lock(*this);
-  pagesUntilFullRefresh = 1;
-  requestUpdate();
-  return true;
-}
-
-void WikipediaActivity::openLookup(const int touchX, const int touchY) {
-  RenderLock lock(*this);
-  if (state != State::Reading || currentPage >= article.pageCount()) return;
-  if (touchX >= 0 && (touchX < pageBounds.x || touchX >= pageBounds.x + pageBounds.width || touchY < pageBounds.y ||
-                      touchY >= pageBounds.y + pageBounds.height)) {
-    return;
+bool WikipediaActivity::updateReaderState() {
+  if (state == State::Reading) return false;
+  int x, y;
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+      (state == State::Error &&
+       (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)))) {
+    goBack();
   }
+  return true;
+}
 
-  // The selector owns just this cached page. The article and its layout
-  // cursor stay on the activity stack while the dictionary is open.
+ReaderText WikipediaActivity::textForLookup(const int x, const int y) {
+  if (state != State::Reading || currentPage >= article.pageCount()) return {};
+  if (x >= 0 && (x < pageBounds.x || x >= pageBounds.x + pageBounds.width || y < pageBounds.y ||
+                 y >= pageBounds.y + pageBounds.height)) {
+    return {};
+  }
+  // A lookup only reads the cached page, leaving the layout cursor in place.
   auto page = article.load(currentPage);
-  if (!page) {
-    LOG_ERR("WIKI", "Cannot read page %d for lookup", currentPage);
-    return;
-  }
-  auto selector = makeUniqueNoThrow<DictionaryWordSelectActivity>(renderer, mappedInput, std::move(page), pageBounds.x,
-                                                                  pageBounds.y, touchX, touchY);
-  if (!selector) {
-    LOG_ERR("WIKI", "OOM: dictionary word selection");
-    return;
-  }
-  activityManager.pushActivity(std::move(selector));
+  if (!page) LOG_ERR("WIKI", "Cannot read page %d for lookup", currentPage);
+  return {.owned = std::move(page), .left = pageBounds.x, .top = pageBounds.y};
 }
 
-void WikipediaActivity::loop() {
-  if (mappedInput.wasBackGesture() || mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    returnToBook();
-    return;
-  }
-  if (state == State::Error) {
-    int x, y;
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)) {
-      returnToBook();
-    }
-    return;
-  }
-  if (state != State::Reading) return;
-  int touchX = -1;
-  int touchY = -1;
-  if ((SETTINGS.touchReaderControls && mappedInput.hasTouch() &&
-       mappedInput.wasScreenLongPress(touchX, touchY, /*trackDrag=*/true)) ||
-      mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    openLookup(touchX, touchY);
-    return;
-  }
-  const auto buttons = ReaderUtils::detectPageTurn(mappedInput);
-  const auto touch = ReaderUtils::detectTouchPageTurn(renderer, mappedInput);
-  const bool prev = buttons.prev || touch.prev;
-  if (!prev && !buttons.next && !touch.next) return;
+bool WikipediaActivity::skipPages(const int amount) {
   RenderLock lock(*this);
-  const bool skip = SETTINGS.longPressButtonBehavior == SETTINGS.CHAPTER_SKIP && !buttons.fromTilt &&
-                    (touch.prev || touch.next ? touch.heldMs : mappedInput.getHeldTime()) >= ReaderUtils::SKIP_HOLD_MS;
-  const int amount = skip ? 10 : 1;
-  const int target = std::max(0, currentPage + (prev ? -amount : amount));
-  if (state != State::Reading || target == currentPage ||
-      (!prev && article.complete() && currentPage + 1 == article.pageCount()))
-    return;
+  if (state != State::Reading) return false;
+  int target = std::max(0, currentPage + amount);
+  if (article.complete()) target = std::min(target, article.pageCount() - 1);
+  if (target == currentPage || target < 0) return false;
   currentPage = target;
-  requestUpdate();
+  return true;
 }
 
 void WikipediaActivity::showMessage(const char* message) {

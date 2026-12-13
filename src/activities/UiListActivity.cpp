@@ -43,9 +43,34 @@ void UiListActivity::onRowAction(const fui::ActionEvent& event) {
   activateIndex(event.value);
 }
 
+void UiListActivity::showList(const int selection) {
+  app.clearTapFlash();
+  onListContentChanged();
+  activeNav().reset(selection);
+  requestUpdate();
+}
+
+bool UiListActivity::navigateBackWithinContent() {
+  auto* content = listHierarchy();
+  if (!content) return false;
+  RenderLock lock(*this);
+  const auto selection = content->openParent();
+  if (!selection) return false;
+  showList(*selection);
+  return true;
+}
+
+void UiListActivity::onLongBackButton() {
+  auto* content = listHierarchy();
+  if (!content) return onBackButton();
+  RenderLock lock(*this);
+  if (content->openRoot()) showList();
+}
+
 bool UiListActivity::handleButtons() {
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    onBackButton();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+      (listHierarchy() && mappedInput.wasLongPressed(MappedInputManager::Button::Back, BACK_HOLD_MS))) {
+    goBack();
     return true;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
