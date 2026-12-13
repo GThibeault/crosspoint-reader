@@ -17,7 +17,7 @@ void discover(std::vector<DictionaryEntry>& out);
 
 // Resolve every complete StarDict file set in a folder to its extensionless
 // base path. Results are sorted case-insensitively by stem, which is also the
-// lookup fall-through order. Returns false when neither root contains a usable
+// order used for lookup results. Returns false when neither root contains a usable
 // dictionary group with this name.
 bool resolveBasePaths(const char* folderName, std::vector<std::string>& basePathsOut);
 

@@ -3,6 +3,7 @@
 #include <HalStorage.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -16,14 +17,14 @@ struct DictLocation {
   bool readError = false;
 };
 
-// Slim StarDict reader: exact-match lookup with synonym, mini stemming and
-// ordered source fall-through within the selected dictionary folder.
+// Slim StarDict reader with direct matches, synonyms and mini stemming across
+// the sources in the selected dictionary folder.
 //
 // Expects /dictionaries/<folder>/<stem>.idx (uncompressed) plus <stem>.dict or
 // <stem>.dict.dz, and an optional <stem>.syn synonym index. Lookups
 // binary-search a lazily built sampled-offset sidecar (<stem>.qidx, byte offset
 // of every SAMPLE_INTERVAL-th .idx entry), then linear-scan at most
-// SAMPLE_INTERVAL entries. A present .syn gets a parallel <stem>.sidx sidecar;
+// SAMPLE_INTERVAL entries before reaching the matching run. A present .syn gets a parallel <stem>.sidx sidecar;
 // its entries carry an ordinal (the N-th .idx entry) resolved back to a byte
 // offset via the same fixed-interval .qidx samples. Everything streams from SD;
 // no index is held in RAM.
@@ -32,15 +33,12 @@ class Dictionary {
   // Why a lookup did not return a definition — so the UI can tell a genuine
   // miss apart from a real failure, and name the failure.
   enum class LookupResult : uint8_t {
-    Found,       // hit — definition filled
+    Found,       // hit
     NotFound,    // the word is genuinely not in the dictionary
-    LowMemory,   // found, but an allocation failed: the ~32KB .dict.dz inflate
-                 // window / chunk buffer, or the definition text buffer, couldn't
-                 // be obtained from the fragmented heap. THIS is the "stopped
-                 // finding words until restart" case — definitively memory.
+    LowMemory,   // a match, definition buffer or dictzip working buffer could not be allocated
     Decompress,  // found, but decompression genuinely failed (corrupt/truncated
                  // .dict.dz — a read/inflate error, not a memory shortage)
-    ReadError,   // found, but a file open/bounds/IO error prevented reading it
+    ReadError,   // a file open, bounds or I/O error interrupted the search or the definition read
   };
 
   // Resolve and validate every complete StarDict file set in the selected
@@ -52,11 +50,6 @@ class Dictionary {
   // True when the .qidx sidecar (or the .sidx sidecar of a present .syn) is
   // missing or stale — call buildIndex() first so the UI can show an
   // "Indexing…" message for the slow first pass.
-
-  // True when the .ifo declares sametypesequence=h — definitions are HTML and
-  // the viewer may lay them out through the EPUB rendering pipeline.
-  bool definitionsAreHtml() const;
-
   bool needsIndex();
 
   // Why an index build failed — the scan buffer is a heap allocation, so the
@@ -76,16 +69,30 @@ class Dictionary {
   // can fail the build (a failed .syn pass just disables synonyms).
   bool buildIndex(void (*yieldFn)(void*) = nullptr, void* ctx = nullptr, IndexResult* outResult = nullptr);
 
-  // Clean the word, look it up, and on a miss retry dictionary-authored
-  // synonyms then mini stem variants (-'s/-s/-es/-ies/-ed/-ing). On a hit fills
-  // the definition text (capped at MAX_DEFINITION_BYTES) and the headword as
-  // stored in the index. Returns true on a hit. *outResult (if provided)
-  // reports the precise outcome so the UI can distinguish a genuine miss from a
-  // decompression / low-memory / read failure.
-  bool lookup(const char* word, std::string& definitionOut, std::string& matchedHeadwordOut,
-              LookupResult* outResult = nullptr);
+  struct Match {
+    std::unique_ptr<char[]> headword;
+    DictLocation location;
+    size_t sourceIndex;
+  };
 
-  static std::string cleanWord(const char* word);
+  class Matches {
+   public:
+    size_t size() const { return count; }
+    const Match& operator[](size_t index) const { return entries[index]; }
+
+   private:
+    friend class Dictionary;
+    bool append(const char* headword, DictLocation location, size_t sourceIndex);
+
+    std::unique_ptr<Match[]> entries;
+    size_t count = 0;
+    size_t capacity = 0;
+  };
+
+  // Search each source in order, keeping index matches without loading the definition bodies.
+  LookupResult findMatches(const char* word, Matches& matches);
+  const char* sourceName(const Match& match) const;
+  LookupResult readMatch(const Match& match, std::string& definition, bool& htmlDefinition);
 
   static constexpr uint32_t MAX_DEFINITION_BYTES = 64 * 1024;
 
@@ -114,8 +121,9 @@ class Dictionary {
 
   bool needsCurrentIndex();
   bool buildCurrentIndex(void (*yieldFn)(void*), void* ctx, IndexResult* outResult);
-  bool lookupCurrent(const std::string& cleaned, std::vector<std::string>& variants, bool& variantsReady,
-                     std::string& definitionOut, std::string& matchedHeadwordOut, LookupResult* outResult);
+  LookupResult findSourceMatches(const std::string& cleaned, std::vector<std::string>& variants, bool& variantsReady,
+                                 Matches& matches);
+  static std::string cleanWord(const char* word);
 
   // Compose "<basePath><suffix>" into a caller-supplied stack buffer. The
   // lookup path runs this instead of `basePath + suffix` so path construction
@@ -124,7 +132,7 @@ class Dictionary {
   // (and logs) when the path would not fit, which open() has already ruled out.
   bool buildPath(char* buf, size_t bufSize, const char* suffix) const;
 
-  // The .idx / .qidx handles shared by every locate() call in one lookup. A
+  // The .idx / .qidx handles shared by every locateMatches() call in one lookup. A
   // lookup probes up to ~5 stem variants; opening the two files per probe cost
   // ~10 SD opens and ~10 std::string path temporaries per word, churning the
   // same heap whose fragmentation makes lookups fail mid-session. Opened once
@@ -148,7 +156,7 @@ class Dictionary {
     bool synFailed = false;
   };
 
-  // Open .idx (required) and .qidx (optional — locate() falls back to a full
+  // Open .idx (required) and .qidx (optional — locateMatches() falls back to a full
   // scan without it). False when the dictionary is closed or .idx won't open.
   bool openSession(LookupSession& session);
 
@@ -160,21 +168,21 @@ class Dictionary {
   bool openSynonyms(LookupSession& session);
 
   // Bisect a sampled-offset sidecar (.qidx over .idx, .sidx over .syn) to the
-  // byte offset of the last sampled entry whose word is <= target, so the caller
-  // only has to linear-scan at most SAMPLE_INTERVAL entries from there. Returns
+  // byte offset of the last sampled entry whose word is < target, so no case
+  // variant can be skipped when an equal run crosses a sample boundary. Returns
   // 0 — scan source from the start — when sampleCount is 0 or a sample is
   // unreadable. Clobbers wordBuf.
   uint32_t bisectSamples(HalFile& sidecar, HalFile& source, uint32_t sampleCount, const char* target);
 
-  DictLocation locate(LookupSession& session, const char* target, std::string* matchedHeadwordOut);
+  LookupResult locateMatches(LookupSession& session, const char* target, Matches& matches);
 
   // Resolve an ordinal (the N-th .idx entry, 0-based) to its .dict location via
   // the .qidx samples. Used to follow a .syn synonym back to its headword.
-  DictLocation locateByOrdinal(LookupSession& session, uint32_t ordinal, std::string* matchedHeadwordOut);
+  DictLocation locateByOrdinal(LookupSession& session, uint32_t ordinal);
 
   // Bisect the .syn/.sidx synonym index for target; on a hit follow its ordinal
   // through locateByOrdinal(). Returns not-found when no .syn exists.
-  DictLocation locateSynonym(LookupSession& session, const char* target, std::string* matchedHeadwordOut);
+  DictLocation locateSynonym(LookupSession& session, const char* target);
 
   // One streaming pass over sourcePath writing a sampled-offset sidecar. Each
   // source entry is a NUL-terminated word followed by suffixBytes fixed bytes

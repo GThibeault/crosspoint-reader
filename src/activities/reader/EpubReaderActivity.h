@@ -178,6 +178,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool updateReaderState() override;
   bool performReaderAction(ReaderAction action, int x, int y) override;
   bool navigateBackWithinContent() override;
+  bool tracksLookupDrag() const override { return true; }
   bool canTurnReaderPage() const override { return section != nullptr; }
   int longPressSkipAmount() const override { return 1; }
   bool applyReaderOrientation(uint8_t orientation) override;

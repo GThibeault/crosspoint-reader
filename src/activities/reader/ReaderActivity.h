@@ -41,13 +41,10 @@ class ReaderActivity : public Activity {
   virtual void onEndOfBookRendered() {}
   virtual bool updateReaderState() { return false; }
 
-  enum class ReaderAction {
-    ActivateAtPoint, LookupAtPoint, ToggleBookmark, Sync, OpenDictionary, OpenMenu, OpenLinks
-  };
-  virtual bool performReaderAction(ReaderAction action, int x = -1, int y = -1) {
-    return false;
-  }
+  enum class ReaderAction { ActivateAtPoint, LookupAtPoint, ToggleBookmark, Sync, OpenDictionary, OpenMenu, OpenLinks };
+  virtual bool performReaderAction(ReaderAction action, int x = -1, int y = -1) { return false; }
   virtual bool navigateBackWithinContent() { return false; }
+  virtual bool tracksLookupDrag() const { return false; }
   virtual bool canTurnReaderPage() const { return true; }
   virtual int longPressSkipAmount() const { return 10; }
   virtual bool applyReaderOrientation(uint8_t orientation) { return false; }

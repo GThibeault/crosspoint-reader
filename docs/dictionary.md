@@ -22,11 +22,13 @@ Not supported: dictionaries with 64-bit index offsets (`idxoffsetbits=64` in the
 2. Open **Settings → Reader → Dictionary** on the device.
 3. Select a dictionary from the list, or **None** to disable lookups.
 
-The Dictionary setting only appears when at least one usable dictionary folder exists. If the selected folder contains multiple file sets, they form a fallback chain: the reader searches them in case-insensitive filename-stem order and advances to the next only when the previous dictionary reports a genuine miss. Prefix every file in a set consistently (for example, `00-webster.*` and `10-wikipedia.*`) to choose the order. Read, indexing, decompression, and memory failures stop the chain and remain visible as errors.
+The Dictionary setting only appears when at least one usable dictionary folder exists. To use Wiktionary and Wikipedia together, put both StarDict file sets in the same folder and select that folder. The reader searches every set in case-insensitive filename-stem order. Prefix every file in a set consistently (for example, `00-wiktionary.*` and `10-wikipedia.*`) to choose the order in the results list.
 
 ## Looking Up a Word
 
-Two ways to start a lookup while reading:
+On a touch device with reader touch controls enabled, hold a word until it highlights. Lift your finger to look up that word, or drag to another word on the same page and lift to look up the whole selection.
+
+To start a lookup from the controls:
 
 - Open the reader menu (**Confirm**) and choose **Look Up**.
 - Or set **Settings → Controls → Long-press Menu** to "Dictionary", then hold **Confirm** (~0.4s) on the reading page.
@@ -41,14 +43,16 @@ On the very first lookup with a dictionary (and again whenever the `.idx` or `.s
 
 ### How Lookup Works
 
-1. **Direct match** — the word is found as-is (case-insensitive) in the dictionary index. Surrounding punctuation is ignored.
+1. **Direct match** — each dictionary returns the headwords that match the text, including ASCII case variants. The exact spelling appears first within that dictionary. Surrounding punctuation is ignored.
 2. **Synonyms** — on a miss, if the dictionary ships a `.syn` file, alternate spellings and irregular forms recorded there are resolved to their headword (e.g. `oxen` → `ox`, `colour` → `color`). This step is skipped if the `.sidx` sidecar could not be built (e.g. transient low memory during indexing); the dictionary otherwise stays usable, and the build is retried the next time it is opened.
 3. **Stemming** — still no match: common English word forms are retried automatically: possessives and plurals (`dogs` → `dog`, `stories` → `story`) and verb endings (`walked` → `walk`, `running` → `run`, `making` → `make`).
 4. **Not found** — a short popup appears and you return to word selection.
 
 ## The Definition Screen
 
-When a word is found, the definition screen shows the matched headword at the top and the definition text below, with a page counter for long definitions.
+A single match opens immediately. When several entries match, **Dictionary matches** shows each headword and its source filename stem. Select an entry to read it. Press **Back** or swipe right from the left edge to pick another result.
+
+The definition screen shows the matched headword at the top and the definition text below, with a page counter for long definitions.
 
 HTML dictionaries that declare `sametypesequence=h` use the EPUB text-layout engine for semantic formatting such as headings, bold, italics, lists, and line breaks. Images and CSS styling are ignored. Definitions that are too large or cannot be laid out within the available memory fall back to plain text.
 

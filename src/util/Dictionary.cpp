@@ -144,8 +144,6 @@ bool Dictionary::open(const char* folderName) {
   return true;
 }
 
-bool Dictionary::definitionsAreHtml() const { return isOpen() && activeSource().htmlDefinitions; }
-
 bool Dictionary::buildPath(char* buf, size_t bufSize, const char* suffix) const {
   const char* basePath = activeSource().basePath.c_str();
   const int n = snprintf(buf, bufSize, "%s%s", basePath, suffix);
@@ -404,7 +402,7 @@ bool Dictionary::openSynonyms(LookupSession& session) {
   return true;
 }
 
-// Shared by locate() (.qidx over .idx) and locateSynonym() (.sidx over .syn):
+// Shared by locateMatches() (.qidx over .idx) and locateSynonym() (.sidx over .syn):
 // both sidecars have the same layout and both sources are sorted word-first, so
 // the descent is identical and only the file pair differs.
 uint32_t Dictionary::bisectSamples(HalFile& sidecar, HalFile& source, uint32_t sampleCount, const char* target) {
@@ -421,7 +419,7 @@ uint32_t Dictionary::bisectSamples(HalFile& sidecar, HalFile& source, uint32_t s
       lo = 0;  // unreadable sample: abandon the descent and scan from the start
       break;
     }
-    if (StringUtils::asciiCaseCmp(wordBuf, target) <= 0) {
+    if (StringUtils::asciiCaseCmp(wordBuf, target) < 0) {
       lo = mid;
     } else {
       hi = mid - 1;
@@ -433,42 +431,41 @@ uint32_t Dictionary::bisectSamples(HalFile& sidecar, HalFile& source, uint32_t s
 
 // Both files stay open across the stem-variant probes; every read below seeks
 // absolutely first, so a shared handle carries no position state between calls.
-DictLocation Dictionary::locate(LookupSession& session, const char* target, std::string* matchedHeadwordOut) {
-  DictLocation result;
-
-  // Bisect the sampled offsets to the last sample whose headword <= target.
+Dictionary::LookupResult Dictionary::locateMatches(LookupSession& session, const char* target, Matches& matches) {
   const uint32_t startByte = bisectSamples(session.qidx, session.idx, session.sampleCount, target);
-
-  // Linear scan of at most SAMPLE_INTERVAL entries: headword NUL, BE32 offset,
-  // BE32 size. The index is sorted, so stop at the first headword > target.
   if (!session.idx.seekSet(startByte)) {
     LOG_ERR("DICT", "Index seek to %lu failed", static_cast<unsigned long>(startByte));
-    result.readError = true;
-    return result;
+    return LookupResult::ReadError;
   }
+
+  const size_t first = matches.size();
+  size_t exact = first;
   while (static_cast<uint32_t>(session.idx.position()) < session.idxSize) {
-    // Not flagged as readError: readWordInto returns -1 for EOF and IO error
-    // alike, so a short tail can't be told from a truncated .idx. Treat it as
-    // the end of the index rather than risk reporting a read failure for what
-    // is really a miss.
-    if (readWordInto(session.idx, wordBuf, sizeof(wordBuf)) < 0) break;
+    const int length = readWordInto(session.idx, wordBuf, sizeof(wordBuf));
     uint8_t suffix[8];
-    if (session.idx.read(suffix, 8) != 8) break;
+    if (length < 0 || session.idx.read(suffix, 8) != 8) {
+      LOG_ERR("DICT", "Couldn't read dictionary index entry");
+      return LookupResult::ReadError;
+    }
 
     const int cmp = StringUtils::asciiCaseCmp(wordBuf, target);
-    if (cmp == 0) {
-      result.offset = readBe32(suffix);
-      result.size = readBe32(suffix + 4);
-      result.found = true;
-      if (matchedHeadwordOut) *matchedHeadwordOut = wordBuf;
-      return result;
-    }
     if (cmp > 0) break;
+    if (cmp < 0 || (matches.size() > first && strcmp(matches[matches.size() - 1].headword.get(), wordBuf) == 0)) {
+      continue;
+    }
+
+    if (strcmp(wordBuf, target) == 0) exact = matches.size();
+    const DictLocation location{readBe32(suffix), readBe32(suffix + 4), true, false};
+    if (!matches.append(wordBuf, location, activeSourceIndex)) return LookupResult::LowMemory;
   }
-  return result;
+  if (exact != first) {
+    auto* entries = matches.entries.get();
+    std::rotate(entries + first, entries + exact, entries + exact + 1);
+  }
+  return matches.size() > first ? LookupResult::Found : LookupResult::NotFound;
 }
 
-DictLocation Dictionary::locateByOrdinal(LookupSession& session, uint32_t ordinal, std::string* matchedHeadwordOut) {
+DictLocation Dictionary::locateByOrdinal(LookupSession& session, uint32_t ordinal) {
   DictLocation result;
 
   // The .qidx samples are taken at fixed entry-count boundaries (every
@@ -505,22 +502,20 @@ DictLocation Dictionary::locateByOrdinal(LookupSession& session, uint32_t ordina
   result.offset = readBe32(suffix);
   result.size = readBe32(suffix + 4);
   result.found = true;
-  if (matchedHeadwordOut) *matchedHeadwordOut = wordBuf;
   return result;
 }
 
-DictLocation Dictionary::locateSynonym(LookupSession& session, const char* target, std::string* matchedHeadwordOut) {
+DictLocation Dictionary::locateSynonym(LookupSession& session, const char* target) {
   DictLocation result;
   if (!openSynonyms(session)) {
     result.readError = session.synFailed;  // false when there is simply no .syn
     return result;
   }
 
-  // Bisect the sampled offsets to the last synonym <= target, same descent
-  // locate() runs over .qidx/.idx.
+  // Use the same sampled descent as the headword lookup.
   const uint32_t startByte = bisectSamples(session.sidx, session.syn, session.synSampleCount, target);
 
-  // Linear scan of at most SAMPLE_INTERVAL entries: synonym NUL, BE32 ordinal.
+  // Scan to the matching run: synonym NUL, BE32 ordinal.
   // Sorted, so stop at the first synonym > target. Reading the ordinal before
   // calling locateByOrdinal() (which reuses wordBuf) avoids any aliasing.
   if (!session.syn.seekSet(startByte)) {
@@ -534,7 +529,7 @@ DictLocation Dictionary::locateSynonym(LookupSession& session, const char* targe
     if (session.syn.read(ordBytes, 4) != 4) break;
 
     const int cmp = StringUtils::asciiCaseCmp(wordBuf, target);
-    if (cmp == 0) return locateByOrdinal(session, readBe32(ordBytes), matchedHeadwordOut);
+    if (cmp == 0) return locateByOrdinal(session, readBe32(ordBytes));
     if (cmp > 0) break;
   }
   return result;
@@ -642,10 +637,7 @@ std::string Dictionary::cleanWord(const char* word) {
   }
   if (start >= end) return "";
 
-  std::string result(word + start, end - start);
-  std::transform(result.begin(), result.end(), result.begin(),
-                 [](unsigned char c) { return c >= 0x80 ? c : static_cast<unsigned char>(std::tolower(c)); });
-  return result;
+  return std::string(word + start, end - start);
 }
 
 void Dictionary::stemVariants(const std::string& word, std::vector<std::string>& out) {
@@ -678,90 +670,98 @@ void Dictionary::stemVariants(const std::string& word, std::vector<std::string>&
   }
 }
 
-bool Dictionary::lookup(const char* word, std::string& definitionOut, std::string& matchedHeadwordOut,
-                        LookupResult* outResult) {
-  if (outResult) *outResult = LookupResult::NotFound;
-  const std::string cleaned = cleanWord(word);
-  if (cleaned.empty() || !isOpen()) return false;
+bool Dictionary::Matches::append(const char* headword, const DictLocation location, const size_t sourceIndex) {
+  // Keep the printable headword and location for the result list. Definition bodies are loaded on demand.
+  constexpr size_t MAX_MATCHES = INT16_MAX;
+  if (count == MAX_MATCHES) {
+    LOG_ERR("DICT", "Too many matches");
+    return false;
+  }
+  if (count == capacity) {
+    const size_t newCapacity = capacity == 0 ? 2 : std::min(capacity * 2, MAX_MATCHES);
+    auto storage = makeUniqueNoThrow<Match[]>(newCapacity);
+    if (!storage) {
+      LOG_ERR("DICT", "OOM: dictionary matches");
+      return false;
+    }
+    for (size_t i = 0; i < count; ++i) storage[i] = std::move(entries[i]);
+    entries = std::move(storage);
+    capacity = newCapacity;
+  }
+  const size_t bytes = strlen(headword) + 1;
+  auto text = makeUniqueNoThrow<char[]>(bytes);
+  if (!text) {
+    LOG_ERR("DICT", "OOM: dictionary match headword");
+    return false;
+  }
+  memcpy(text.get(), headword, bytes);
+  entries[count++] = {std::move(text), location, sourceIndex};
+  return true;
+}
 
-  definitionOut.clear();
-  matchedHeadwordOut.clear();
+Dictionary::LookupResult Dictionary::findMatches(const char* word, Matches& matches) {
+  matches = {};
+  const std::string cleaned = cleanWord(word);
+  if (cleaned.empty() || !isOpen()) return LookupResult::NotFound;
+
   const size_t previousSource = activeSourceIndex;
   std::vector<std::string> variants;
   bool variantsReady = false;
+  LookupResult result = LookupResult::NotFound;
   for (activeSourceIndex = 0; activeSourceIndex < sources.size(); activeSourceIndex++) {
-    LookupResult sourceResult = LookupResult::NotFound;
-    if (lookupCurrent(cleaned, variants, variantsReady, definitionOut, matchedHeadwordOut, &sourceResult)) {
-      if (outResult) *outResult = LookupResult::Found;
-      return true;
-    }
-    // Only a completed miss falls through. A damaged index, failed read,
-    // decompression error or OOM must remain visible to the caller.
-    if (sourceResult != LookupResult::NotFound) {
-      if (outResult) *outResult = sourceResult;
-      return false;
+    const auto sourceResult = findSourceMatches(cleaned, variants, variantsReady, matches);
+    if (sourceResult == LookupResult::ReadError) result = sourceResult;
+    if (sourceResult == LookupResult::LowMemory) {
+      result = sourceResult;
+      matches = {};
+      break;
     }
   }
   activeSourceIndex = previousSource;
-  return false;
+  return matches.size() == 0 ? result : LookupResult::Found;
 }
 
-bool Dictionary::lookupCurrent(const std::string& cleaned, std::vector<std::string>& variants, bool& variantsReady,
-                               std::string& definitionOut, std::string& matchedHeadwordOut, LookupResult* outResult) {
-  const auto setResult = [outResult](LookupResult r) {
-    if (outResult) *outResult = r;
-  };
-  setResult(LookupResult::NotFound);
+Dictionary::LookupResult Dictionary::findSourceMatches(const std::string& cleaned, std::vector<std::string>& variants,
+                                                       bool& variantsReady, Matches& matches) {
+  LookupSession session;
+  if (!openSession(session)) return LookupResult::ReadError;
+  auto result = locateMatches(session, cleaned.c_str(), matches);
+  if (result != LookupResult::NotFound) return result;
 
-  // One set of open handles for the exact-match probe, the synonym probe and
-  // every stem variant, scoped so .idx/.qidx (and .syn/.sidx) close before
-  // readDefinition() opens the data file.
-  DictLocation location;
-  bool searchFailed = false;
-  {
-    LookupSession session;
-    // Couldn't open .idx: the search never reached a verdict, so this is a read
-    // failure, not a miss.
-    if (!openSession(session)) {
-      setResult(LookupResult::ReadError);
-      return false;
+  bool synonymFailed = false;
+  if (activeSource().hasSyn) {
+    const DictLocation location = locateSynonym(session, cleaned.c_str());
+    if (location.found) {
+      return matches.append(wordBuf, location, activeSourceIndex) ? LookupResult::Found : LookupResult::LowMemory;
     }
-
-    location = locate(session, cleaned.c_str(), &matchedHeadwordOut);
-    searchFailed = location.readError;
-
-    // Dictionary-authored synonyms (alternate spellings, irregular forms) take
-    // precedence over the English-only stemmer, and are language-agnostic.
-    if (!location.found && activeSource().hasSyn) {
-      location = locateSynonym(session, cleaned.c_str(), &matchedHeadwordOut);
-      searchFailed = searchFailed || location.readError;
-    }
-
-    if (!location.found) {
-      if (!variantsReady) {
-        stemVariants(cleaned, variants);
-        variantsReady = true;
-      }
-      for (const auto& variant : variants) {
-        location = locate(session, variant.c_str(), &matchedHeadwordOut);
-        searchFailed = searchFailed || location.readError;
-        if (location.found) break;
-      }
-    }
-  }
-  if (!location.found) {
-    // A search that never reached a verdict (couldn't open or seek .idx) is a
-    // read failure, not a miss — reporting "Not found" is the bug this PR exists
-    // for. Otherwise the word is genuinely not in the dictionary.
-    if (searchFailed) setResult(LookupResult::ReadError);
-    return false;
+    synonymFailed = location.readError;
   }
 
-  // Found in the index — propagate the precise failure reason from readDefinition
-  // (decompression / low memory / read error) so the caller can name it.
-  if (readDefinition(location, definitionOut, outResult)) {
-    setResult(LookupResult::Found);
-    return true;
+  if (!variantsReady) {
+    std::string lower = cleaned;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return c >= 0x80 ? c : static_cast<unsigned char>(std::tolower(c)); });
+    stemVariants(lower, variants);
+    variantsReady = true;
   }
-  return false;
+  for (const auto& variant : variants) {
+    result = locateMatches(session, variant.c_str(), matches);
+    if (result != LookupResult::NotFound) return result;
+  }
+  return synonymFailed ? LookupResult::ReadError : LookupResult::NotFound;
+}
+
+const char* Dictionary::sourceName(const Match& match) const {
+  const auto& path = sources[match.sourceIndex].basePath;
+  return path.c_str() + (path.find_last_of('/') + 1);
+}
+
+Dictionary::LookupResult Dictionary::readMatch(const Match& match, std::string& definition, bool& htmlDefinition) {
+  const size_t previousSource = activeSourceIndex;
+  activeSourceIndex = match.sourceIndex;
+  htmlDefinition = activeSource().htmlDefinitions;
+  LookupResult result = LookupResult::Found;
+  readDefinition(match.location, definition, &result);
+  activeSourceIndex = previousSource;
+  return result;
 }

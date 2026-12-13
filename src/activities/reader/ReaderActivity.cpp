@@ -1,8 +1,8 @@
 #include "ReaderActivity.h"
 
 #include <FsHelpers.h>
-#include <HalTiltSensor.h>
 #include <HalStorage.h>
+#include <HalTiltSensor.h>
 #include <Memory.h>
 
 #include <algorithm>
@@ -166,7 +166,7 @@ void ReaderActivity::loop() {
   const bool touchEnabled = SETTINGS.touchReaderControls && mappedInput.hasTouch();
   int touchX = 0;
   int touchY = 0;
-  if (touchEnabled && mappedInput.wasScreenLongPress(touchX, touchY) &&
+  if (touchEnabled && mappedInput.wasScreenLongPress(touchX, touchY, tracksLookupDrag()) &&
       performReaderAction(ReaderAction::LookupAtPoint, touchX, touchY)) {
     return;
   }
@@ -182,8 +182,9 @@ void ReaderActivity::loop() {
   const bool touchMenu = ReaderUtils::isTouchMenuGesture(renderer, mappedInput);
   const bool backGesture = mappedInput.wasBackGesture();
   const bool backTriggered =
-      !backGesture && (mappedInput.wasLongPressed(MappedInputManager::Button::Back, ReaderUtils::GO_BACK_OR_HOME_MS) ||
-                       mappedInput.wasReleased(MappedInputManager::Button::Back));
+      backGesture ? returnToPreviousOnBack
+                  : (mappedInput.wasLongPressed(MappedInputManager::Button::Back, ReaderUtils::GO_BACK_OR_HOME_MS) ||
+                     mappedInput.wasReleased(MappedInputManager::Button::Back));
   const bool confirmReleased = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
   const bool powerReleased = mappedInput.wasReleased(MappedInputManager::Button::Power);
   const bool downReleased = mappedInput.wasReleased(MappedInputManager::Button::Down);

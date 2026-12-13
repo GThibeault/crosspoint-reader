@@ -3,16 +3,15 @@
 #include <Epub/Page.h>
 #include <I18n.h>
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
 #include "activities/Activity.h"
 #include "util/Dictionary.h"
 
-// Word selection over the current reader page: Left/Right step through words
-// in reading order, Up/Down jump rows, Confirm looks the word up and opens
-// DictionaryDefinitionActivity, Back returns to the reader. On touch devices a
-// touch-down moves the highlight and a tap on a word looks it up directly.
+// Word selection over the current reader page. Touch can extend the selection
+// across several words before looking up the range on release.
 class DictionaryWordSelectActivity final : public Activity {
  public:
   explicit DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -27,8 +26,7 @@ class DictionaryWordSelectActivity final : public Activity {
 
   // Direct lookup from a stacked definition page. The word remains owned by
   // that parent activity, which stays alive until this activity finishes.
-  explicit DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                        const char* directWord)
+  explicit DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const char* directWord)
       : Activity("DictionaryWordSelect", renderer, mappedInput),
         marginLeft(0),
         marginTop(0),
@@ -41,7 +39,7 @@ class DictionaryWordSelectActivity final : public Activity {
   void render(RenderLock&&) override;
 
  private:
-  // Screen box of one selectable word. `text` points into the owned Page's
+  // Screen box of one text token. `text` points into the owned Page's
   // TextBlock arena (NUL-terminated), valid for this activity's lifetime.
   struct WordBox {
     int16_t x;
@@ -50,17 +48,21 @@ class DictionaryWordSelectActivity final : public Activity {
     uint16_t row;
     const char* text;
     EpdFontFamily::Style style;
+    bool selectable;
   };
 
   enum class Popup : uint8_t { None, Busy, NotFound, Error };
 
   void extractWords();
   int closestInRow(uint16_t row, int centerX) const;
-  int wordAt(int x, int y) const;
+  int wordAt(int x, int y, bool dragging = false) const;
+  int adjacentWord(int direction) const;
   void moveVertical(int direction);
+  bool handleTouch();
+  bool buildPhrase(char* phrase, size_t capacity, bool removeLineHyphens, bool& hasLineHyphen) const;
   void performLookup();
   bool isDirectLookup() const { return directWord != nullptr || (initialTouchX >= 0 && initialTouchY >= 0); }
-  bool drawHighlightWithSnapshot();
+  bool drawHighlightWithSnapshot(int wordIndex);
   void drawHints() const;
 
   std::unique_ptr<Page> page;
@@ -71,9 +73,12 @@ class DictionaryWordSelectActivity final : public Activity {
   const char* directWord = nullptr;
   int fontId = 0;
   int lineHeight = 0;
+  int spaceWidth = 0;
 
   std::vector<WordBox> words;
-  int selected = 0;
+  std::atomic<int> selected{0};
+  int touchAnchor = -1;
+  bool trackingTouch = false;
   uint16_t rowCount = 0;
   unsigned long lastHorizontalMoveTime = 0;
 

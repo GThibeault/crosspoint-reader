@@ -15,6 +15,8 @@ namespace fui = freeink::ui;
 
 void MappedInputManager::update() const {
   gpio.update();
+  float nx, ny;
+  if (screenTouchCaptured && gpio.wasTouchDown(nx, ny)) screenTouchCaptured = false;
   for (uint8_t value = 0; value <= static_cast<uint8_t>(Button::ScreenDown); ++value) {
     if (!isPressed(static_cast<Button>(value))) longPressFiredButtons &= ~(1u << value);
   }
@@ -142,7 +144,7 @@ void MappedInputManager::rememberTouchHeldTime() const {
 bool MappedInputManager::wasScreenTapped(int& x, int& y) const {
   float nx = 0.0f;
   float ny = 0.0f;
-  if (!gpio.wasTouchTap(nx, ny)) return false;
+  if (screenTouchCaptured || !gpio.wasTouchTap(nx, ny)) return false;
   renderer.tapToLogical(nx, ny, x, y);
   rememberTouchHeldTime();
   return true;
@@ -158,13 +160,23 @@ bool MappedInputManager::wasScreenTouchDown(int& x, int& y) const {
   return true;
 }
 
-bool MappedInputManager::wasScreenLongPress(int& x, int& y) const {
+bool MappedInputManager::wasScreenLongPress(int& x, int& y, const bool trackDrag) const {
   float nx = 0.0f;
   float ny = 0.0f;
-  if (!gpio.wasTouchLongPress(nx, ny)) return false;
-  // Consuming the long-press implies acting on it: suppress the rest of the
-  // contact so the finger lift can't also tap whatever the action opened.
-  gpio.suppressTouchContact();
+  if (screenTouchCaptured || !gpio.wasTouchLongPress(nx, ny)) return false;
+  // A text selection still needs the live coordinates and release edge.
+  if (trackDrag) {
+    captureScreenTouch();
+  } else {
+    gpio.suppressTouchContact();
+  }
+  renderer.tapToLogical(nx, ny, x, y);
+  return true;
+}
+
+bool MappedInputManager::wasScreenContactStarted(int& x, int& y) const {
+  float nx, ny;
+  if (!gpio.wasTouchDown(nx, ny)) return false;
   renderer.tapToLogical(nx, ny, x, y);
   return true;
 }
@@ -229,7 +241,7 @@ bool MappedInputManager::decodeSwipe(int& sx, int& sy, int& ex, int& ey) const {
   float nys = 0.0f;
   float nxe = 0.0f;
   float nye = 0.0f;
-  if (!gpio.wasSwipe(nxs, nys, nxe, nye)) return false;
+  if (screenTouchCaptured || !gpio.wasSwipe(nxs, nys, nxe, nye)) return false;
   renderer.tapToLogical(nxs, nys, sx, sy);
   renderer.tapToLogical(nxe, nye, ex, ey);
   return true;

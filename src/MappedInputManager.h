@@ -55,12 +55,12 @@ class MappedInputManager {
   bool wasScreenTapped(int& x, int& y) const;
   bool wasScreenTouchDown(int& x, int& y) const;
   // One-shot long-press from the SDK touch classifier, fired WHILE the finger
-  // is still down (stationary contact held past the SDK threshold). Consuming
-  // it suppresses the remainder of the contact — its continued hold and its
-  // release edge — so the ensuing finger lift can't also tap-dismiss the popup
-  // the long-press opened. The SDK owns that latch and self-clears it once the
-  // contact ends.
-  bool wasScreenLongPress(int& x, int& y) const;
+  // is still down. The SDK suppresses the remaining contact by default.
+  // Track-drag callers keep the live coordinates and release edge.
+  bool wasScreenLongPress(int& x, int& y, bool trackDrag = false) const;
+  bool wasScreenContactStarted(int& x, int& y) const;
+  // Give the current contact to a drag interaction until the next contact starts.
+  void captureScreenTouch() const { screenTouchCaptured = true; }
   bool isScreenTouchHeld(int& x, int& y) const;
   // Raw release edge, also true when the contact ended in a swipe or drag-off
   // (which wasScreenTapped never reports). InputSnapshot builders forward it
@@ -141,6 +141,7 @@ class MappedInputManager {
   void suppressNextRelease(Button button) const;
 
   mutable bool touchHeldOverrideValid = false;
+  mutable bool screenTouchCaptured = false;
   mutable unsigned long touchHeldOverrideMs = 0;
   mutable unsigned long touchHeldOverrideAt = 0;
   mutable uint16_t longPressFiredButtons = 0;
