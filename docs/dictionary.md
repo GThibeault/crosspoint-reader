@@ -69,6 +69,8 @@ Offline lookups and cycling between matches stay entirely on the device. To read
 
 The reader connects to Wi-Fi and requests the article from English Wikipedia over HTTPS. **Back** cancels during the transfer. When the download finishes, the reader turns Wi-Fi off and lays out pages as you read. Use the usual page buttons or touch controls. With long-press chapter skipping enabled, hold a page button to jump ten pages. The counter shows the total once the last page has been laid out.
 
+While reading an article, hold a word until it highlights, then lift to look it up in your offline dictionaries. Drag before lifting to select a phrase on the same page. With buttons, press **Confirm** to select a word, move with the directional buttons, then press **Confirm** again to look it up. **Back** closes the definition and returns to the article (through word selection if using buttons). Choosing **Wikipedia** from a definition opens a new article in place of the current one.
+
 The reading view keeps headings, paragraphs, bold, italics, bullet lists, and link text. It omits images, interactive links, most navigation and citation lists, and infoboxes. Table rows are reduced to text. Downloads over 32 MiB stop with an error.
 
 **Back** returns to the saved book position. To make room for Wi-Fi, opening the article closes the dictionary screens. The reader removes its temporary files (`/.crosspoint/article.xhtml.tmp`, `article.pages.tmp`, and `article.offsets.tmp`) on exit, cancellation, or error. If power is lost, it checks for and removes those files at the next boot. Opening an article again requires a fresh download.

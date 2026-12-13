@@ -13,6 +13,7 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "DictionaryWordSelectActivity.h"
 #include "ReaderUtils.h"
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
@@ -168,6 +169,30 @@ bool WikipediaActivity::handleForcedRefresh() {
   return true;
 }
 
+void WikipediaActivity::openLookup(const int touchX, const int touchY) {
+  RenderLock lock(*this);
+  if (state != State::Reading || currentPage >= article.pageCount()) return;
+  if (touchX >= 0 && (touchX < pageBounds.x || touchX >= pageBounds.x + pageBounds.width || touchY < pageBounds.y ||
+                      touchY >= pageBounds.y + pageBounds.height)) {
+    return;
+  }
+
+  // The selector owns just this cached page. The article and its layout
+  // cursor stay on the activity stack while the dictionary is open.
+  auto page = article.load(currentPage);
+  if (!page) {
+    LOG_ERR("WIKI", "Cannot read page %d for lookup", currentPage);
+    return;
+  }
+  auto selector = makeUniqueNoThrow<DictionaryWordSelectActivity>(renderer, mappedInput, std::move(page), pageBounds.x,
+                                                                  pageBounds.y, touchX, touchY);
+  if (!selector) {
+    LOG_ERR("WIKI", "OOM: dictionary word selection");
+    return;
+  }
+  activityManager.pushActivity(std::move(selector));
+}
+
 void WikipediaActivity::loop() {
   if (mappedInput.wasBackGesture() || mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     returnToBook();
@@ -181,6 +206,14 @@ void WikipediaActivity::loop() {
     return;
   }
   if (state != State::Reading) return;
+  int touchX = -1;
+  int touchY = -1;
+  if ((SETTINGS.touchReaderControls && mappedInput.hasTouch() &&
+       mappedInput.wasScreenLongPress(touchX, touchY, /*trackDrag=*/true)) ||
+      mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    openLookup(touchX, touchY);
+    return;
+  }
   const auto buttons = ReaderUtils::detectPageTurn(mappedInput);
   const auto touch = ReaderUtils::detectTouchPageTurn(renderer, mappedInput);
   const bool prev = buttons.prev || touch.prev;
@@ -236,15 +269,14 @@ void WikipediaActivity::renderPage() {
   const int y = safe.y + top + metrics.topPadding + metrics.headerHeight;
   const int width = safe.width - left - right - 2 * inset;
   const int height = safe.y + safe.height - bottom - metrics.verticalSpacing - y;
-  if (layoutWidth != width || layoutHeight != height) {
+  if (pageBounds.width != width || pageBounds.height != height) {
     if (!article.begin(renderer, width, height)) {
       errorMessage = StrId::STR_PAGE_LOAD_ERROR;
       state = State::Error;
       return;
     }
-    layoutWidth = width;
-    layoutHeight = height;
   }
+  pageBounds = Rect(x, y, width, height);
 
   auto page = article.load(currentPage);
   if (!page) {
@@ -269,7 +301,7 @@ void WikipediaActivity::renderPage() {
   scope.endScanAndPrewarm();
   page->render(renderer, font, x, y);
   const bool hasNext = !article.complete() || currentPage + 1 < article.pageCount();
-  const auto hints = mappedInput.mapLabels(tr(STR_BACK), "", currentPage > 0 ? tr(STR_PREV_PAGE) : "",
+  const auto hints = mappedInput.mapLabels(tr(STR_BACK), tr(STR_LOOKUP), currentPage > 0 ? tr(STR_PREV_PAGE) : "",
                                            hasNext ? tr(STR_NEXT_PAGE) : "");
   GUI.drawButtonHints(renderer, hints.btn1, hints.btn2, hints.btn3, hints.btn4);
   ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);

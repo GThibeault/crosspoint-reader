@@ -6,6 +6,7 @@
 #include <string>
 
 #include "activities/Activity.h"
+#include "components/themes/BaseTheme.h"
 #include "util/HtmlArticlePages.h"
 
 class WikipediaActivity final : public Activity {
@@ -27,6 +28,7 @@ class WikipediaActivity final : public Activity {
   void connected(bool success);
   bool download(StrId& error);
   void returnToBook();
+  void openLookup(int touchX, int touchY);
   void showMessage(const char* message);
   void renderPage();
 
@@ -40,6 +42,5 @@ class WikipediaActivity final : public Activity {
   bool returningToBook = false;
   int currentPage = 0;
   int pagesUntilFullRefresh = 0;
-  int layoutWidth = 0;
-  int layoutHeight = 0;
+  Rect pageBounds;
 };
